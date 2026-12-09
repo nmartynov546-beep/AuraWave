@@ -23,6 +23,11 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE,
+};
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const ICON_RGBA_64: &[u8] = include_bytes!("../assets/aurawave_rgba.bin");
@@ -829,7 +834,26 @@ fn handle_shortcut(
     }
 }
 
+fn disable_process_power_throttling() {
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: 1,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+            | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    unsafe {
+        let _ = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const _,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
+
 fn main() {
+    disable_process_power_throttling();
+
     let args: Vec<String> = std::env::args().collect();
     let pending_url = args.get(1).filter(|a| !a.starts_with('-')).cloned();
 

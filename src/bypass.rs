@@ -1,12 +1,16 @@
 use base64::Engine;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+};
 
 use crate::settings::AppSettings;
 
@@ -104,12 +108,41 @@ impl BypassConfig {
     }
 }
 
+struct DohEntry {
+    ips: Vec<IpAddr>,
+    fresh_until: Instant,
+    stale_until: Instant,
+}
+
 struct ProxyContext {
     config: RwLock<BypassConfig>,
-    doh_cache: RwLock<HashMap<String, (Vec<IpAddr>, Instant)>>,
+    doh_cache: RwLock<HashMap<String, DohEntry>>,
+    doh_in_flight: Mutex<HashSet<String>>,
     strategy_cache: RwLock<HashMap<String, BypassStrategy>>,
     doh_server_idx: AtomicUsize,
     doh_agent: ureq::Agent,
+}
+
+const DOH_FRESH_MIN_SECS: u64 = 300;
+const DOH_FRESH_MAX_SECS: u64 = 900;
+const DOH_STALE_SECS: u64 = 1800;
+
+const PREWARM_HOSTS: &[&str] = &[
+    "soundcloud.com",
+    "api-v2.soundcloud.com",
+    "a-v2.sndcdn.com",
+    "cf-hls-media.sndcdn.com",
+    "cf-hls-opus-media.sndcdn.com",
+    "cf-media.sndcdn.com",
+    "i1.sndcdn.com",
+    "wave.sndcdn.com",
+    "playback.media-streaming.soundcloud.cloud",
+];
+
+fn boost_proxy_thread_priority() {
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
 }
 
 pub struct BypassProxy {
@@ -129,9 +162,11 @@ impl BypassProxy {
             .build();
 
         let active_flag = config.is_active_for_external();
+        let prewarm_doh = config.doh_enabled && config.custom_proxy.is_empty();
         let ctx = Arc::new(ProxyContext {
             config: RwLock::new(config),
             doh_cache: RwLock::new(HashMap::new()),
+            doh_in_flight: Mutex::new(HashSet::new()),
             strategy_cache: RwLock::new(HashMap::new()),
             doh_server_idx: AtomicUsize::new(0),
             doh_agent,
@@ -147,6 +182,21 @@ impl BypassProxy {
             .spawn(move || {
                 accept_loop(listener, stop, ctx);
             })?;
+
+        if prewarm_doh {
+            let prewarm_ctx = proxy.ctx.clone();
+            let prewarm_stop = proxy.stop.clone();
+            let _ = thread::Builder::new()
+                .name("aurawave-doh-prewarm".to_string())
+                .spawn(move || {
+                    for &host in PREWARM_HOSTS {
+                        if prewarm_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let _ = prewarm_ctx.resolve_host(host, 443, true);
+                    }
+                });
+        }
 
         Ok(proxy)
     }
@@ -185,7 +235,7 @@ impl BypassProxy {
 
     pub fn webview2_browser_args(&self) -> String {
         format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-quic --proxy-server=http://127.0.0.1:{} --proxy-bypass-list=\"localhost;127.0.0.1;[::1]\"",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required --disable-quic --proxy-server=http://127.0.0.1:{} --proxy-bypass-list=\"localhost;127.0.0.1;[::1]\"",
             self.port()
         )
     }
@@ -201,6 +251,7 @@ impl Drop for BypassProxy {
 }
 
 fn accept_loop(listener: TcpListener, stop: Arc<AtomicBool>, ctx: Arc<ProxyContext>) {
+    boost_proxy_thread_priority();
     loop {
         if stop.load(Ordering::Acquire) {
             break;
@@ -267,7 +318,47 @@ struct DohAnswer {
 }
 
 impl ProxyContext {
-    fn resolve_host(&self, host: &str, port: u16, doh_enabled: bool) -> io::Result<Vec<IpAddr>> {
+    fn store_doh_entry(&self, key: String, ips: Vec<IpAddr>, ttl_secs: u64) {
+        let now = Instant::now();
+        let fresh = Duration::from_secs(ttl_secs.clamp(DOH_FRESH_MIN_SECS, DOH_FRESH_MAX_SECS));
+        let stale = Duration::from_secs(DOH_STALE_SECS);
+        if let Ok(mut cache) = self.doh_cache.write() {
+            if cache.len() > 512 {
+                cache.retain(|_, entry| entry.stale_until > now);
+            }
+            cache.insert(
+                key,
+                DohEntry {
+                    ips,
+                    fresh_until: now + fresh,
+                    stale_until: now + stale,
+                },
+            );
+        }
+    }
+
+    fn spawn_doh_refresh(self: &Arc<Self>, key: String) {
+        let should_spawn = match self.doh_in_flight.lock() {
+            Ok(mut set) => set.insert(key.clone()),
+            Err(_) => false,
+        };
+        if !should_spawn {
+            return;
+        }
+        let ctx = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("aurawave-doh-refresh".to_string())
+            .spawn(move || {
+                if let Some((ips, ttl_secs)) = ctx.query_doh(&key) {
+                    ctx.store_doh_entry(key.clone(), ips, ttl_secs);
+                }
+                if let Ok(mut set) = ctx.doh_in_flight.lock() {
+                    set.remove(&key);
+                }
+            });
+    }
+
+    fn resolve_host(self: &Arc<Self>, host: &str, port: u16, doh_enabled: bool) -> io::Result<Vec<IpAddr>> {
         let bare = strip_ip_brackets(host).trim();
         if let Ok(ip) = bare.parse::<IpAddr>() {
             return Ok(vec![ip]);
@@ -284,23 +375,27 @@ impl ProxyContext {
 
         let key = bare.to_ascii_lowercase();
         if doh_enabled {
+            let mut stale_hit: Option<Vec<IpAddr>> = None;
             if let Ok(cache) = self.doh_cache.read() {
-                if let Some((ips, expires_at)) = cache.get(&key) {
-                    if Instant::now() < *expires_at && !ips.is_empty() {
-                        return Ok(ips.clone());
+                if let Some(entry) = cache.get(&key) {
+                    let now = Instant::now();
+                    if !entry.ips.is_empty() {
+                        if now < entry.fresh_until {
+                            return Ok(entry.ips.clone());
+                        }
+                        if now < entry.stale_until {
+                            stale_hit = Some(entry.ips.clone());
+                        }
                     }
                 }
             }
+            if let Some(ips) = stale_hit {
+                self.spawn_doh_refresh(key);
+                return Ok(ips);
+            }
 
             if let Some((ips, ttl_secs)) = self.query_doh(&key) {
-                let ttl = Duration::from_secs(ttl_secs.clamp(30, 300));
-                if let Ok(mut cache) = self.doh_cache.write() {
-                    if cache.len() > 512 {
-                        let now = Instant::now();
-                        cache.retain(|_, (_, exp)| *exp > now);
-                    }
-                    cache.insert(key, (ips.clone(), Instant::now() + ttl));
-                }
+                self.store_doh_entry(key, ips.clone(), ttl_secs);
                 return Ok(ips);
             }
         }
@@ -859,6 +954,7 @@ fn read_initial_payload(client: &mut TcpStream, leftover: &[u8]) -> io::Result<(
 }
 
 fn handle_client(mut client: TcpStream, ctx: Arc<ProxyContext>) {
+    boost_proxy_thread_priority();
     let _ = client.set_nodelay(true);
     let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
 
@@ -887,6 +983,18 @@ fn handle_client(mut client: TcpStream, ctx: Arc<ProxyContext>) {
     }
 }
 
+fn parent_domain_key(host_lower: &str) -> Option<&'static str> {
+    if host_lower == "sndcdn.com" || host_lower.ends_with(".sndcdn.com") {
+        Some("sndcdn.com")
+    } else if host_lower == "soundcloud.com" || host_lower.ends_with(".soundcloud.com") {
+        Some("soundcloud.com")
+    } else if host_lower == "soundcloud.cloud" || host_lower.ends_with(".soundcloud.cloud") {
+        Some("soundcloud.cloud")
+    } else {
+        None
+    }
+}
+
 fn build_strategy_order(
     cfg: &BypassConfig,
     host_lower: &str,
@@ -904,7 +1012,10 @@ fn build_strategy_order(
     match cfg.mode {
         BypassMode::Auto => {
             if let Ok(guard) = cache.read() {
-                if let Some(&cached) = guard.get(host_lower) {
+                if let Some(&cached) = guard
+                    .get(host_lower)
+                    .or_else(|| parent_domain_key(host_lower).and_then(|p| guard.get(p)))
+                {
                     push_unique(cached);
                 }
             }
@@ -932,7 +1043,7 @@ fn build_strategy_order(
 
 fn handle_connect(
     mut client: TcpStream,
-    ctx: &ProxyContext,
+    ctx: &Arc<ProxyContext>,
     host: &str,
     port: u16,
     leftover: Vec<u8>,
@@ -997,10 +1108,9 @@ fn handle_connect(
     for (s_idx, strategy) in strategies.into_iter().enumerate() {
         let chunks = fragment_client_hello(&initial_record, strategy);
         let pace = match strategy {
-            BypassStrategy::TlsRecordSplitSni | BypassStrategy::TcpSplitSni => {
-                Duration::from_millis(2)
-            }
-            BypassStrategy::TlsMultiFragment => Duration::from_millis(1),
+            BypassStrategy::TlsRecordSplitSni
+            | BypassStrategy::TcpSplitSni
+            | BypassStrategy::TlsMultiFragment => Duration::from_millis(1),
             BypassStrategy::Direct => Duration::ZERO,
         };
 
@@ -1049,6 +1159,9 @@ fn handle_connect(
                             if cache.len() > 512 {
                                 cache.clear();
                             }
+                            if let Some(parent) = parent_domain_key(&host_lower) {
+                                cache.insert(parent.to_string(), strategy);
+                            }
                             cache.insert(host_lower, strategy);
                         }
                     }
@@ -1093,7 +1206,7 @@ fn parse_absolute_http_uri(target: &str) -> Option<(String, u16, String)> {
 
 fn handle_plain_http(
     mut client: TcpStream,
-    ctx: &ProxyContext,
+    ctx: &Arc<ProxyContext>,
     method: &str,
     target: &str,
     version: &str,
@@ -1199,7 +1312,7 @@ fn handle_plain_http(
 }
 
 fn copy_and_shutdown(mut src: TcpStream, mut dst: TcpStream) {
-    let mut buf = [0u8; 32 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         match src.read(&mut buf) {
             Ok(0) => break,
@@ -1225,7 +1338,10 @@ fn relay(client: TcpStream, upstream: TcpStream) {
 
     let t = thread::Builder::new()
         .name("aurawave-bypass-relay".to_string())
-        .spawn(move || copy_and_shutdown(client, u_clone));
+        .spawn(move || {
+            boost_proxy_thread_priority();
+            copy_and_shutdown(client, u_clone);
+        });
 
     copy_and_shutdown(upstream, c_clone);
     if let Ok(handle) = t {
@@ -1459,13 +1575,15 @@ mod tests {
 
         // Pre-seed DoH cache so host resolves to loopback without external DNS
         {
+            let now = Instant::now();
             let mut cache = proxy.ctx.doh_cache.write().unwrap();
             cache.insert(
                 host.to_string(),
-                (
-                    vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-                    Instant::now() + Duration::from_secs(60),
-                ),
+                DohEntry {
+                    ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                    fresh_until: now + Duration::from_secs(60),
+                    stale_until: now + Duration::from_secs(300),
+                },
             );
         }
 
@@ -1561,13 +1679,15 @@ mod tests {
         .unwrap();
 
         {
+            let now = Instant::now();
             let mut cache = proxy.ctx.doh_cache.write().unwrap();
             cache.insert(
                 host.to_string(),
-                (
-                    vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-                    Instant::now() + Duration::from_secs(60),
-                ),
+                DohEntry {
+                    ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                    fresh_until: now + Duration::from_secs(60),
+                    stale_until: now + Duration::from_secs(300),
+                },
             );
         }
 
@@ -1607,5 +1727,64 @@ mod tests {
 
         proxy.shutdown();
         let _ = srv_thread.join();
+    }
+
+    #[test]
+    fn gaming_anti_throttling_parent_domain_cache_and_swr_doh() {
+        let proxy = BypassProxy::start(BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: false,
+            custom_proxy: String::new(),
+        })
+        .unwrap();
+
+        let args = proxy.webview2_browser_args();
+        assert!(args.contains("--disable-background-timer-throttling"));
+        assert!(args.contains("--disable-backgrounding-occluded-windows"));
+        assert!(args.contains("--disable-renderer-backgrounding"));
+        assert!(args.contains("CalculateNativeWinOcclusion"));
+        assert!(args.contains("IntensiveWakeUpThrottling"));
+        assert!(args.contains("UseEcoQoSForBackgroundProcess"));
+
+        assert_eq!(parent_domain_key("cf-hls-media.sndcdn.com"), Some("sndcdn.com"));
+        assert_eq!(parent_domain_key("api-v2.soundcloud.com"), Some("soundcloud.com"));
+        assert_eq!(
+            parent_domain_key("playback.media-streaming.soundcloud.cloud"),
+            Some("soundcloud.cloud")
+        );
+        assert_eq!(parent_domain_key("example.com"), None);
+
+        let cfg = BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: true,
+            custom_proxy: String::new(),
+        };
+        {
+            let mut sc = proxy.ctx.strategy_cache.write().unwrap();
+            sc.insert("sndcdn.com".to_string(), BypassStrategy::TlsMultiFragment);
+        }
+        let order = build_strategy_order(&cfg, "cf-hls-opus-media.sndcdn.com", &proxy.ctx.strategy_cache);
+        assert_eq!(order[0], BypassStrategy::TlsMultiFragment);
+
+        let swr_host = "swr-test.invalid";
+        let expected_ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+        {
+            let now = Instant::now();
+            let mut cache = proxy.ctx.doh_cache.write().unwrap();
+            cache.insert(
+                swr_host.to_string(),
+                DohEntry {
+                    ips: vec![expected_ip],
+                    fresh_until: now - Duration::from_secs(5),
+                    stale_until: now + Duration::from_secs(120),
+                },
+            );
+        }
+        let resolved = proxy.ctx.resolve_host(swr_host, 443, true).unwrap();
+        assert_eq!(resolved, vec![expected_ip]);
+
+        proxy.shutdown();
     }
 }
