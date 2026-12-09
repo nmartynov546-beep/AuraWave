@@ -21,6 +21,10 @@ pub struct AppSettings {
     pub is_maximized: bool,
     pub lyrics_provider: String,
     pub yandex_music_token: String,
+    pub dpi_bypass_enabled: bool,
+    pub dpi_bypass_mode: String,
+    pub doh_enabled: bool,
+    pub custom_proxy: String,
 }
 
 impl Default for AppSettings {
@@ -42,6 +46,10 @@ impl Default for AppSettings {
             is_maximized: false,
             lyrics_provider: "lrclib".to_string(),
             yandex_music_token: String::new(),
+            dpi_bypass_enabled: true,
+            dpi_bypass_mode: "auto".to_string(),
+            doh_enabled: true,
+            custom_proxy: String::new(),
         }
     }
 }
@@ -81,6 +89,8 @@ impl AppSettings {
                 } else {
                     parsed.lyrics_provider = "yandex".to_string();
                 }
+                parsed.dpi_bypass_mode = normalize_dpi_bypass_mode(&parsed.dpi_bypass_mode).to_string();
+                parsed.custom_proxy = parsed.custom_proxy.trim().to_string();
                 return parsed;
             }
         }
@@ -93,6 +103,17 @@ impl AppSettings {
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(Self::settings_path(), json);
         }
+    }
+}
+
+pub fn normalize_dpi_bypass_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => "auto",
+        "tls_split" | "tlssplit" => "tls_split",
+        "tls_multi" | "tlsmulti" => "tls_multi",
+        "tcp_split" | "tcpsplit" => "tcp_split",
+        "off" | "direct" => "off",
+        _ => "auto",
     }
 }
 
@@ -124,6 +145,30 @@ mod tests {
         assert_eq!(def.theme_id, "aurawave");
         assert_eq!(def.lyrics_provider, "lrclib");
         assert!(def.prefer_hq_audio);
+        assert!(def.dpi_bypass_enabled);
+        assert_eq!(def.dpi_bypass_mode, "auto");
+        assert!(def.doh_enabled);
+        assert_eq!(def.custom_proxy, "");
+    }
+
+    #[test]
+    fn backwards_compat_and_dpi_mode_normalization() {
+        let legacy_json = r#"{"theme_id":"midnight","lyrics_provider":"yandex"}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.theme_id, "midnight");
+        assert_eq!(parsed.lyrics_provider, "yandex");
+        assert!(parsed.dpi_bypass_enabled);
+        assert_eq!(parsed.dpi_bypass_mode, "auto");
+        assert!(parsed.doh_enabled);
+        assert_eq!(parsed.custom_proxy, "");
+
+        assert_eq!(normalize_dpi_bypass_mode("AUTO"), "auto");
+        assert_eq!(normalize_dpi_bypass_mode(" tls_split "), "tls_split");
+        assert_eq!(normalize_dpi_bypass_mode("tls_multi"), "tls_multi");
+        assert_eq!(normalize_dpi_bypass_mode("tcp_split"), "tcp_split");
+        assert_eq!(normalize_dpi_bypass_mode("off"), "off");
+        assert_eq!(normalize_dpi_bypass_mode("direct"), "off");
+        assert_eq!(normalize_dpi_bypass_mode("unknown_mode"), "auto");
     }
 
     #[test]

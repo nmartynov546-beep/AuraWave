@@ -87,6 +87,9 @@
       if (b) b.click();
       setTimeout(() => pushState(true), 120);
     },
+    playPause() {
+      this.togglePlay();
+    },
     next() {
       const b = document.querySelector('.skipControl__next');
       if (b) b.click();

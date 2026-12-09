@@ -163,8 +163,28 @@ fn has_any(r: &Rec) -> bool {
     has_synced(r) || r.plain.as_deref().map_or(false, |s| !s.trim().is_empty())
 }
 
-fn get_json<T: for<'a> Deserialize<'a>>(url: &str) -> Option<T> {
-    ureq::get(url)
+fn lrclib_agent() -> ureq::Agent {
+    let direct = || {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(10))
+            .build()
+    };
+    if crate::bypass::is_bypass_enabled() {
+        if let Some(proxy_url) = crate::bypass::active_proxy_url() {
+            if let Ok(proxy) = ureq::Proxy::new(&proxy_url) {
+                return ureq::AgentBuilder::new()
+                    .proxy(proxy)
+                    .timeout(Duration::from_secs(10))
+                    .build();
+            }
+        }
+    }
+    direct()
+}
+
+fn get_json<T: for<'a> Deserialize<'a>>(agent: &ureq::Agent, url: &str) -> Option<T> {
+    agent
+        .get(url)
         .set("User-Agent", USER_AGENT)
         .timeout(Duration::from_secs(10))
         .call()
@@ -203,7 +223,7 @@ impl LrclibProvider {
         best.map(|(_, r)| r).unwrap_or_default()
     }
 
-    fn query(&self, artist: &str, title: &str, dur: f64) -> Rec {
+    fn query(&self, agent: &ureq::Agent, artist: &str, title: &str, dur: f64) -> Rec {
         if !artist.trim().is_empty() && !title.trim().is_empty() {
             let mut url = format!(
                 "https://lrclib.net/api/get?artist_name={}&track_name={}",
@@ -213,7 +233,7 @@ impl LrclibProvider {
             if dur > 0.0 {
                 url.push_str(&format!("&duration={}", dur.round() as i64));
             }
-            if let Some(r) = get_json::<Rec>(&url) {
+            if let Some(r) = get_json::<Rec>(agent, &url) {
                 if has_synced(&r) {
                     return r;
                 }
@@ -223,7 +243,7 @@ impl LrclibProvider {
                         enc(title),
                         enc(artist)
                     );
-                    if let Some(list) = get_json::<Vec<Rec>>(&search_url) {
+                    if let Some(list) = get_json::<Vec<Rec>>(agent, &search_url) {
                         let searched = Self::pick_best(list, dur);
                         if has_synced(&searched) {
                             return searched;
@@ -238,7 +258,7 @@ impl LrclibProvider {
                 enc(title),
                 enc(artist)
             );
-            if let Some(list) = get_json::<Vec<Rec>>(&url) {
+            if let Some(list) = get_json::<Vec<Rec>>(agent, &url) {
                 let picked = Self::pick_best(list, dur);
                 if has_any(&picked) {
                     return picked;
@@ -251,7 +271,7 @@ impl LrclibProvider {
             return Rec::default();
         }
         let url = format!("https://lrclib.net/api/search?q={}", enc(&q));
-        let list: Vec<Rec> = get_json(&url).unwrap_or_default();
+        let list: Vec<Rec> = get_json(agent, &url).unwrap_or_default();
         Self::pick_best(list, dur)
     }
 }
@@ -262,12 +282,13 @@ impl LyricsProvider for LrclibProvider {
     }
 
     fn fetch(&self, artist: &str, title: &str, dur: f64) -> Rec {
-        let primary = self.query(artist, title, dur);
+        let agent = lrclib_agent();
+        let primary = self.query(&agent, artist, title, dur);
         if has_synced(&primary) {
             return primary;
         }
         if let Some((split_artist, split_title)) = split_artist_title(title) {
-            let split = self.query(split_artist, split_title, dur);
+            let split = self.query(&agent, split_artist, split_title, dur);
             if has_synced(&split) || (!has_any(&primary) && has_any(&split)) {
                 return split;
             }

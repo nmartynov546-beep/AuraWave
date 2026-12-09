@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod adblock;
+mod bypass;
 mod ipc_instance;
 mod lyrics;
 mod settings;
@@ -22,7 +23,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use wry::{WebContext, WebView, WebViewBuilder, WebViewExtWindows};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const ICON_RGBA_64: &[u8] = include_bytes!("../assets/aurawave_rgba.bin");
 const ICON_SIZE: u32 = 64;
@@ -124,10 +125,12 @@ pub struct TrayState {
     pub lyrics_id: MenuId,
     pub page_id: MenuId,
     pub pin_id: MenuId,
+    pub dpi_bypass_id: MenuId,
     pub close_to_tray_id: MenuId,
     pub quit_id: MenuId,
     pub theme_ids: Vec<(MenuId, &'static str)>,
     pub pin_item: CheckMenuItem,
+    pub dpi_bypass_item: CheckMenuItem,
     pub close_to_tray_item: CheckMenuItem,
     pub play_item: MenuItem,
 }
@@ -341,6 +344,12 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
         let _ = theme_sub.append(&item);
     }
     let pin_item = CheckMenuItem::new("Always on Top", true, initial_state.settings.always_on_top, None);
+    let dpi_bypass_item = CheckMenuItem::new(
+        "Bypass DPI (No VPN)",
+        true,
+        initial_state.settings.dpi_bypass_enabled,
+        None,
+    );
     let close_to_tray_item = CheckMenuItem::new("Close to Tray", true, initial_state.settings.close_to_tray, None);
     let quit_item = MenuItem::new("Quit", true, None);
 
@@ -354,6 +363,7 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
     let _ = tray_menu.append(&theme_sub);
     let _ = tray_menu.append(&pin_item);
+    let _ = tray_menu.append(&dpi_bypass_item);
     let _ = tray_menu.append(&close_to_tray_item);
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
     let _ = tray_menu.append(&quit_item);
@@ -365,6 +375,7 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
     let lyrics_id = lyrics_item.id().clone();
     let page_id = page_item.id().clone();
     let pin_id = pin_item.id().clone();
+    let dpi_bypass_id = dpi_bypass_item.id().clone();
     let close_to_tray_id = close_to_tray_item.id().clone();
     let quit_id = quit_item.id().clone();
 
@@ -394,10 +405,12 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
         lyrics_id,
         page_id,
         pin_id,
+        dpi_bypass_id,
         close_to_tray_id,
         quit_id,
         theme_ids,
         pin_item,
+        dpi_bypass_item,
         close_to_tray_item,
         play_item,
     })
@@ -428,6 +441,9 @@ struct SettingsMenuEntries {
     lyrics_lrclib_id: MenuId,
     lyrics_yandex_id: MenuId,
     prefer_hq_id: MenuId,
+    dpi_enabled_id: MenuId,
+    doh_enabled_id: MenuId,
+    dpi_mode_ids: Vec<(MenuId, &'static str)>,
     zoom_in_id: MenuId,
     zoom_out_id: MenuId,
     zoom_reset_id: MenuId,
@@ -478,6 +494,37 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         None,
     );
 
+    let network_sub = Submenu::new("Network / Anti-DPI", true);
+    let dpi_enabled_item = CheckMenuItem::new(
+        "Bypass DPI (No VPN)",
+        true,
+        st.settings.dpi_bypass_enabled,
+        None,
+    );
+    let doh_enabled_item = CheckMenuItem::new(
+        "DNS-over-HTTPS (DoH)",
+        true,
+        st.settings.doh_enabled,
+        None,
+    );
+    let cur_mode = settings::normalize_dpi_bypass_mode(&st.settings.dpi_bypass_mode);
+    let dpi_modes = [
+        (bypass::BypassMode::Auto.as_str(), "Mode: Auto (Recommended)"),
+        (bypass::BypassMode::TlsRecordSplit.as_str(), "Mode: TLS Record Split (SNI)"),
+        (bypass::BypassMode::TlsMultiFragment.as_str(), "Mode: TLS Multi-Fragment (Strict)"),
+        (bypass::BypassMode::TcpSplit.as_str(), "Mode: TCP Segment Split"),
+        (bypass::BypassMode::Off.as_str(), "Mode: Direct (Off)"),
+    ];
+    let _ = network_sub.append(&dpi_enabled_item);
+    let _ = network_sub.append(&doh_enabled_item);
+    let _ = network_sub.append(&PredefinedMenuItem::separator());
+    let mut dpi_mode_ids = Vec::with_capacity(dpi_modes.len());
+    for (mode_key, label) in dpi_modes {
+        let item = CheckMenuItem::new(label, true, cur_mode == mode_key, None);
+        dpi_mode_ids.push((item.id().clone(), mode_key));
+        let _ = network_sub.append(&item);
+    }
+
     let zoom_in_item = MenuItem::new("Zoom In (Ctrl++)", true, None);
     let zoom_out_item = MenuItem::new("Zoom Out (Ctrl+-)", true, None);
     let zoom_reset_item = MenuItem::new("Reset Zoom (Ctrl+0)", true, None);
@@ -496,6 +543,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
     let _ = menu.append(&tray_item);
     let _ = menu.append(&lyrics_sub);
     let _ = menu.append(&prefer_hq_item);
+    let _ = menu.append(&network_sub);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&zoom_in_item);
     let _ = menu.append(&zoom_out_item);
@@ -518,6 +566,9 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         lyrics_lrclib_id: lrclib_item.id().clone(),
         lyrics_yandex_id: yandex_item.id().clone(),
         prefer_hq_id: prefer_hq_item.id().clone(),
+        dpi_enabled_id: dpi_enabled_item.id().clone(),
+        doh_enabled_id: doh_enabled_item.id().clone(),
+        dpi_mode_ids,
         zoom_in_id: zoom_in_item.id().clone(),
         zoom_out_id: zoom_out_item.id().clone(),
         zoom_reset_id: zoom_reset_item.id().clone(),
@@ -715,40 +766,42 @@ fn handle_shortcut(
     content_wv: &WebView,
     st: &mut AppState,
     _tray_state: &Option<TrayState>,
+    pipe_stop: &Arc<AtomicBool>,
+    bypass_proxy: &Option<bypass::BypassProxy>,
     control_flow: &mut ControlFlow,
 ) {
     match name {
-        "toggle_toolbar" => {
+        "toggle_toolbar" | "toggleToolbar" => {
             st.settings.show_toolbar = !st.settings.show_toolbar;
             st.settings.save();
             update_layout(window, toolbar_wv, content_wv, st);
             sync_toolbar_state(toolbar_wv, st);
         }
-        "mini_mode" => {
+        "mini_mode" | "toggleMini" | "toggle_mini" => {
             handle_mini_toggle(window, toolbar_wv, content_wv, st);
         }
-        "fullscreen" => {
+        "fullscreen" | "toggleFullscreen" | "toggle_fullscreen" => {
             handle_fullscreen_toggle(window, toolbar_wv, content_wv, st);
         }
-        "toggle_lyrics" => {
+        "toggle_lyrics" | "toggleLyrics" => {
             let _ = content_wv.evaluate_script("window.__scToggleLyrics&&window.__scToggleLyrics();");
         }
-        "open_lyrics_page" => {
+        "open_lyrics_page" | "openLyricsPage" => {
             let _ = content_wv.evaluate_script("window.__scLyricsOpenPage&&window.__scLyricsOpenPage();");
         }
-        "zoom_in" => {
+        "zoom_in" | "zoomIn" => {
             adjust_zoom(content_wv, st, 0.1);
         }
-        "zoom_out" => {
+        "zoom_out" | "zoomOut" => {
             adjust_zoom(content_wv, st, -0.1);
         }
-        "zoom_reset" => {
+        "zoom_reset" | "zoomReset" => {
             set_zoom(content_wv, st, 1.0);
         }
-        "copy_url" => {
+        "copy_url" | "copyUrl" | "copyTrackUrl" => {
             let _ = toolbar::copy_to_clipboard(window.hwnd() as isize, &st.best_track_url());
         }
-        "open_browser" => {
+        "open_browser" | "openBrowser" => {
             let _ = lyrics::open_external_url(&st.best_track_url());
         }
         "close" => {
@@ -756,10 +809,14 @@ fn handle_shortcut(
             if st.settings.close_to_tray {
                 window.set_visible(false);
             } else {
+                pipe_stop.store(true, Ordering::Relaxed);
+                if let Some(bp) = bypass_proxy {
+                    bp.shutdown();
+                }
                 *control_flow = ControlFlow::Exit;
             }
         }
-        "play_pause" => {
+        "play_pause" | "playPause" => {
             let _ = content_wv.evaluate_script("window.__scDesktop&&window.__scDesktop.playPause();");
         }
         "prev" => {
@@ -857,9 +914,12 @@ fn main() {
     );
     let hq_script = build_audio_quality_script(st.settings.prefer_hq_audio);
 
+    let bypass_proxy =
+        bypass::BypassProxy::start(bypass::BypassConfig::from_settings(&st.settings)).ok();
+
     let p_lyrics = proxy.clone();
     let p_content = proxy.clone();
-    let content_wv = WebViewBuilder::new_with_web_context(&mut web_context)
+    let mut content_builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&initial_url)
         .with_bounds(bounds.content)
         .with_visible(true)
@@ -875,7 +935,11 @@ fn main() {
             } else if let Some(ev) = parse_content_ipc(body) {
                 let _ = p_content.send_event(ev);
             }
-        })
+        });
+    if let Some(bp) = &bypass_proxy {
+        content_builder = content_builder.with_additional_browser_args(&bp.webview2_browser_args());
+    }
+    let content_wv = content_builder
         .build_as_child(&window)
         .expect("Failed to build content webview");
 
@@ -916,6 +980,9 @@ fn main() {
                         window.set_visible(false);
                     } else {
                         pipe_stop.store(true, Ordering::Relaxed);
+                        if let Some(bp) = &bypass_proxy {
+                            bp.shutdown();
+                        }
                         *control_flow = ControlFlow::Exit;
                     }
                 }
@@ -996,6 +1063,8 @@ fn main() {
                         &content_wv,
                         &mut st,
                         &tray_state,
+                        &pipe_stop,
+                        &bypass_proxy,
                         control_flow,
                     );
                 }
@@ -1053,6 +1122,13 @@ fn main() {
                             st.settings.save();
                             tray.pin_item.set_checked(st.settings.always_on_top);
                             sync_toolbar_state(&toolbar_wv, &st);
+                        } else if ev.id == tray.dpi_bypass_id {
+                            st.settings.dpi_bypass_enabled = !st.settings.dpi_bypass_enabled;
+                            st.settings.save();
+                            tray.dpi_bypass_item.set_checked(st.settings.dpi_bypass_enabled);
+                            if let Some(bp) = &bypass_proxy {
+                                bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                            }
                         } else if ev.id == tray.close_to_tray_id {
                             st.settings.close_to_tray = !st.settings.close_to_tray;
                             st.settings.save();
@@ -1060,6 +1136,9 @@ fn main() {
                         } else if ev.id == tray.quit_id {
                             save_window_geometry(&window, &st);
                             pipe_stop.store(true, Ordering::Relaxed);
+                            if let Some(bp) = &bypass_proxy {
+                                bp.shutdown();
+                            }
                             *control_flow = ControlFlow::Exit;
                         } else {
                             for (t_id, theme_name) in &tray.theme_ids {
@@ -1122,6 +1201,21 @@ fn main() {
                             st.settings.save();
                             let js = build_audio_quality_script(st.settings.prefer_hq_audio);
                             let _ = content_wv.evaluate_script(&js);
+                        } else if ev.id == se.dpi_enabled_id {
+                            st.settings.dpi_bypass_enabled = !st.settings.dpi_bypass_enabled;
+                            st.settings.save();
+                            if let Some(tray) = &tray_state {
+                                tray.dpi_bypass_item.set_checked(st.settings.dpi_bypass_enabled);
+                            }
+                            if let Some(bp) = &bypass_proxy {
+                                bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                            }
+                        } else if ev.id == se.doh_enabled_id {
+                            st.settings.doh_enabled = !st.settings.doh_enabled;
+                            st.settings.save();
+                            if let Some(bp) = &bypass_proxy {
+                                bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                            }
                         } else if ev.id == se.zoom_in_id {
                             adjust_zoom(&content_wv, &mut st, 0.1);
                         } else if ev.id == se.zoom_out_id {
@@ -1135,12 +1229,29 @@ fn main() {
                         } else if ev.id == se.quit_id {
                             save_window_geometry(&window, &st);
                             pipe_stop.store(true, Ordering::Relaxed);
+                            if let Some(bp) = &bypass_proxy {
+                                bp.shutdown();
+                            }
                             *control_flow = ControlFlow::Exit;
                         } else {
-                            for (t_id, theme_name) in &se.theme_ids {
-                                if ev.id == *t_id {
-                                    handle_theme_selection(&window, &toolbar_wv, &content_wv, &mut st, theme_name);
+                            let mut handled = false;
+                            for (m_id, mode_key) in &se.dpi_mode_ids {
+                                if ev.id == *m_id {
+                                    st.settings.dpi_bypass_mode = (*mode_key).to_string();
+                                    st.settings.save();
+                                    if let Some(bp) = &bypass_proxy {
+                                        bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                                    }
+                                    handled = true;
                                     break;
+                                }
+                            }
+                            if !handled {
+                                for (t_id, theme_name) in &se.theme_ids {
+                                    if ev.id == *t_id {
+                                        handle_theme_selection(&window, &toolbar_wv, &content_wv, &mut st, theme_name);
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -1231,11 +1342,19 @@ fn main() {
                             &content_wv,
                             &mut st,
                             &tray_state,
+                            &pipe_stop,
+                            &bypass_proxy,
                             control_flow,
                         );
                     }
                 },
             },
+            Event::LoopDestroyed => {
+                pipe_stop.store(true, Ordering::Relaxed);
+                if let Some(bp) = &bypass_proxy {
+                    bp.shutdown();
+                }
+            }
             _ => {}
         }
     });
@@ -1338,6 +1457,30 @@ mod tests {
         let st = AppState::new(settings::AppSettings::default());
         let settings_entries = build_settings_menu(&st);
         assert_eq!(settings_entries.theme_ids.len(), themes::THEMES.len());
+        assert_eq!(settings_entries.dpi_mode_ids.len(), 5);
         assert!(!settings_entries.menu.items().is_empty());
+
+        let has_network_submenu = settings_entries
+            .menu
+            .items()
+            .iter()
+            .any(|item| item.as_submenu().is_some_and(|sub| sub.text() == "Network / Anti-DPI"));
+        assert!(has_network_submenu);
+    }
+
+    #[test]
+    fn test_webview2_browser_args_format() {
+        let bp = bypass::BypassProxy::start(bypass::BypassConfig::from_settings(
+            &settings::AppSettings::default(),
+        ))
+        .unwrap();
+        let args = bp.webview2_browser_args();
+        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(args.contains("--autoplay-policy=no-user-gesture-required"));
+        assert!(args.contains("--disable-quic"));
+        assert!(args.contains(&format!("--proxy-server=http://127.0.0.1:{}", bp.port())));
+        assert!(args.contains("--proxy-bypass-list=\"localhost;127.0.0.1;[::1]\""));
+        assert!(!args.contains("<-loopback>"));
+        bp.shutdown();
     }
 }

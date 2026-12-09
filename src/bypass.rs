@@ -1,0 +1,1611 @@
+use base64::Engine;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::settings::AppSettings;
+
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_TLS_RECORD_PAYLOAD: usize = 16 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+const READ_TIMEOUT: Duration = Duration::from_secs(4);
+const DOH_CONNECT_TIMEOUT: Duration = Duration::from_millis(2500);
+const DOH_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+const DOH_ENDPOINTS: [&str; 4] = [
+    "https://1.1.1.1/dns-query",
+    "https://1.0.0.1/dns-query",
+    "https://8.8.8.8/resolve",
+    "https://8.8.4.4/resolve",
+];
+
+static ACTIVE_PROXY_URL: OnceLock<String> = OnceLock::new();
+static PROXY_RUNNING: AtomicBool = AtomicBool::new(false);
+static BYPASS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn active_proxy_url() -> Option<String> {
+    if PROXY_RUNNING.load(Ordering::Acquire) {
+        ACTIVE_PROXY_URL.get().cloned()
+    } else {
+        None
+    }
+}
+
+pub fn is_bypass_enabled() -> bool {
+    PROXY_RUNNING.load(Ordering::Acquire) && BYPASS_ENABLED.load(Ordering::Acquire)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BypassMode {
+    Auto,
+    TlsRecordSplit,
+    TlsMultiFragment,
+    TcpSplit,
+    Off,
+}
+
+impl BypassMode {
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            "tls_split" | "tlssplit" => Self::TlsRecordSplit,
+            "tls_multi" | "tlsmulti" => Self::TlsMultiFragment,
+            "tcp_split" | "tcpsplit" => Self::TcpSplit,
+            "off" | "direct" => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::TlsRecordSplit => "tls_split",
+            Self::TlsMultiFragment => "tls_multi",
+            Self::TcpSplit => "tcp_split",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BypassStrategy {
+    TlsRecordSplitSni,
+    TlsMultiFragment,
+    TcpSplitSni,
+    Direct,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BypassConfig {
+    pub enabled: bool,
+    pub mode: BypassMode,
+    pub doh_enabled: bool,
+    pub custom_proxy: String,
+}
+
+impl BypassConfig {
+    pub fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            enabled: s.dpi_bypass_enabled,
+            mode: BypassMode::from_str_lossy(&s.dpi_bypass_mode),
+            doh_enabled: s.doh_enabled,
+            custom_proxy: s.custom_proxy.trim().to_string(),
+        }
+    }
+
+    fn is_active_for_external(&self) -> bool {
+        self.enabled
+            && (self.mode != BypassMode::Off || self.doh_enabled || !self.custom_proxy.is_empty())
+    }
+}
+
+struct ProxyContext {
+    config: RwLock<BypassConfig>,
+    doh_cache: RwLock<HashMap<String, (Vec<IpAddr>, Instant)>>,
+    strategy_cache: RwLock<HashMap<String, BypassStrategy>>,
+    doh_server_idx: AtomicUsize,
+    doh_agent: ureq::Agent,
+}
+
+pub struct BypassProxy {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    ctx: Arc<ProxyContext>,
+}
+
+impl BypassProxy {
+    pub fn start(config: BypassConfig) -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let doh_agent = ureq::AgentBuilder::new()
+            .timeout_connect(DOH_CONNECT_TIMEOUT)
+            .timeout_read(DOH_READ_TIMEOUT)
+            .build();
+
+        let active_flag = config.is_active_for_external();
+        let ctx = Arc::new(ProxyContext {
+            config: RwLock::new(config),
+            doh_cache: RwLock::new(HashMap::new()),
+            strategy_cache: RwLock::new(HashMap::new()),
+            doh_server_idx: AtomicUsize::new(0),
+            doh_agent,
+        });
+
+        let proxy = Self { port, stop: stop.clone(), ctx: ctx.clone() };
+        let _ = ACTIVE_PROXY_URL.set(proxy.http_proxy_url());
+        BYPASS_ENABLED.store(active_flag, Ordering::Release);
+        PROXY_RUNNING.store(true, Ordering::Release);
+
+        thread::Builder::new()
+            .name("aurawave-bypass-accept".to_string())
+            .spawn(move || {
+                accept_loop(listener, stop, ctx);
+            })?;
+
+        Ok(proxy)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn http_proxy_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port())
+    }
+
+    pub fn update_config(&self, cfg: BypassConfig) {
+        let active_flag = cfg.is_active_for_external();
+        let mut mode_changed = false;
+        if let Ok(mut guard) = self.ctx.config.write() {
+            mode_changed = guard.mode != cfg.mode || guard.enabled != cfg.enabled;
+            *guard = cfg;
+        }
+        if mode_changed {
+            if let Ok(mut cache) = self.ctx.strategy_cache.write() {
+                cache.clear();
+            }
+        }
+        BYPASS_ENABLED.store(active_flag, Ordering::Release);
+    }
+
+    pub fn shutdown(&self) {
+        PROXY_RUNNING.store(false, Ordering::Release);
+        BYPASS_ENABLED.store(false, Ordering::Release);
+        if !self.stop.swap(true, Ordering::SeqCst) {
+            let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
+        }
+    }
+
+    pub fn webview2_browser_args(&self) -> String {
+        format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-quic --proxy-server=http://127.0.0.1:{} --proxy-bypass-list=\"localhost;127.0.0.1;[::1]\"",
+            self.port()
+        )
+    }
+}
+
+impl Drop for BypassProxy {
+    fn drop(&mut self) {
+        if !self.stop.swap(true, Ordering::SeqCst) {
+            let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(50));
+        }
+    }
+}
+
+fn accept_loop(listener: TcpListener, stop: Arc<AtomicBool>, ctx: Arc<ProxyContext>) {
+    loop {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        match listener.accept() {
+            Ok((stream, _addr)) => {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let c = ctx.clone();
+                let _ = thread::Builder::new()
+                    .name("aurawave-bypass-conn".to_string())
+                    .spawn(move || {
+                        handle_client(stream, c);
+                    });
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted || e.kind() == ErrorKind::WouldBlock => {
+                continue;
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn is_valid_hostname(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+fn strip_ip_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn is_local_host(host: &str) -> bool {
+    let bare = strip_ip_brackets(host).trim();
+    if bare.eq_ignore_ascii_case("localhost") || bare.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return ip.is_loopback() || ip.is_unspecified();
+    }
+    false
+}
+
+#[derive(Deserialize)]
+struct DohJsonResponse {
+    #[serde(default, rename = "Answer")]
+    answer: Vec<DohAnswer>,
+}
+
+#[derive(Deserialize)]
+struct DohAnswer {
+    #[serde(default, rename = "type")]
+    rr_type: u32,
+    #[serde(default)]
+    data: String,
+    #[serde(default, rename = "TTL")]
+    ttl: Option<u64>,
+}
+
+impl ProxyContext {
+    fn resolve_host(&self, host: &str, port: u16, doh_enabled: bool) -> io::Result<Vec<IpAddr>> {
+        let bare = strip_ip_brackets(host).trim();
+        if let Ok(ip) = bare.parse::<IpAddr>() {
+            return Ok(vec![ip]);
+        }
+        if bare.eq_ignore_ascii_case("localhost") {
+            return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        }
+        if !is_valid_hostname(bare) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "invalid target hostname",
+            ));
+        }
+
+        let key = bare.to_ascii_lowercase();
+        if doh_enabled {
+            if let Ok(cache) = self.doh_cache.read() {
+                if let Some((ips, expires_at)) = cache.get(&key) {
+                    if Instant::now() < *expires_at && !ips.is_empty() {
+                        return Ok(ips.clone());
+                    }
+                }
+            }
+
+            if let Some((ips, ttl_secs)) = self.query_doh(&key) {
+                let ttl = Duration::from_secs(ttl_secs.clamp(30, 300));
+                if let Ok(mut cache) = self.doh_cache.write() {
+                    if cache.len() > 512 {
+                        let now = Instant::now();
+                        cache.retain(|_, (_, exp)| *exp > now);
+                    }
+                    cache.insert(key, (ips.clone(), Instant::now() + ttl));
+                }
+                return Ok(ips);
+            }
+        }
+
+        let mut v4 = Vec::new();
+        let mut v6 = Vec::new();
+        for sa in (bare, port).to_socket_addrs()? {
+            let ip = sa.ip();
+            match ip {
+                IpAddr::V4(_) if !v4.contains(&ip) => v4.push(ip),
+                IpAddr::V6(_) if !v6.contains(&ip) => v6.push(ip),
+                _ => {}
+            }
+        }
+        v4.extend(v6);
+        if v4.is_empty() {
+            Err(io::Error::new(ErrorKind::NotFound, "no addresses resolved"))
+        } else {
+            Ok(v4)
+        }
+    }
+
+    fn query_doh(&self, host_lower: &str) -> Option<(Vec<IpAddr>, u64)> {
+        let start = self.doh_server_idx.load(Ordering::Relaxed) % DOH_ENDPOINTS.len();
+        for offset in 0..DOH_ENDPOINTS.len() {
+            let idx = (start + offset) % DOH_ENDPOINTS.len();
+            let url = format!("{}?name={}&type=A", DOH_ENDPOINTS[idx], host_lower);
+            let Ok(resp) = self
+                .doh_agent
+                .get(&url)
+                .set("Accept", "application/dns-json")
+                .call()
+            else {
+                continue;
+            };
+            let Ok(parsed) = resp.into_json::<DohJsonResponse>() else {
+                continue;
+            };
+            let mut ips = Vec::new();
+            let mut min_ttl: Option<u64> = None;
+            for ans in parsed.answer {
+                if ans.rr_type == 1 {
+                    if let Ok(v4) = ans.data.trim().parse::<Ipv4Addr>() {
+                        let ip = IpAddr::V4(v4);
+                        if !ips.contains(&ip) {
+                            ips.push(ip);
+                        }
+                        if let Some(t) = ans.ttl {
+                            min_ttl = Some(min_ttl.map_or(t, |cur| cur.min(t)));
+                        }
+                    }
+                }
+            }
+            if !ips.is_empty() {
+                self.doh_server_idx.store(idx, Ordering::Relaxed);
+                return Some((ips, min_ttl.unwrap_or(60)));
+            }
+        }
+        None
+    }
+}
+
+/// Bounds-checked TLS ClientHello parser returning `(sni_start, sni_end)` offsets inside `payload`.
+pub fn find_tls_sni(payload: &[u8]) -> Option<(usize, usize)> {
+    if payload.len() < 4 || payload[0] != 0x01 {
+        return None;
+    }
+    let hs_len =
+        ((payload[1] as usize) << 16) | ((payload[2] as usize) << 8) | (payload[3] as usize);
+    let end = payload.len().min(4usize.checked_add(hs_len)?);
+
+    // ClientHello: legacy_version (2) + random (32)
+    let mut pos = 4usize.checked_add(34)?;
+    if pos >= end {
+        return None;
+    }
+
+    // legacy_session_id
+    let sid_len = *payload.get(pos)? as usize;
+    pos = pos.checked_add(1 + sid_len)?;
+    if pos + 2 > end {
+        return None;
+    }
+
+    // cipher_suites
+    let cs_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
+    pos = pos.checked_add(2 + cs_len)?;
+    if pos >= end {
+        return None;
+    }
+
+    // compression_methods
+    let comp_len = *payload.get(pos)? as usize;
+    pos = pos.checked_add(1 + comp_len)?;
+    if pos + 2 > end {
+        return None;
+    }
+
+    // extensions
+    let ext_total_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
+    pos += 2;
+    let ext_end = pos.checked_add(ext_total_len)?.min(end);
+
+    while pos + 4 <= ext_end {
+        let ext_type = u16::from_be_bytes([payload[pos], payload[pos + 1]]);
+        let ext_len = u16::from_be_bytes([payload[pos + 2], payload[pos + 3]]) as usize;
+        pos += 4;
+        let this_ext_end = pos.checked_add(ext_len)?;
+        if this_ext_end > ext_end {
+            return None;
+        }
+        if ext_type == 0x0000 {
+            if pos + 2 > this_ext_end {
+                return None;
+            }
+            let list_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
+            let mut s_pos = pos + 2;
+            let list_end = s_pos.checked_add(list_len)?.min(this_ext_end);
+            while s_pos + 3 <= list_end {
+                let name_type = payload[s_pos];
+                let name_len = u16::from_be_bytes([payload[s_pos + 1], payload[s_pos + 2]]) as usize;
+                s_pos += 3;
+                let name_end = s_pos.checked_add(name_len)?;
+                if name_end > list_end {
+                    return None;
+                }
+                if name_type == 0x00 && name_len > 0 {
+                    return Some((s_pos, name_end));
+                }
+                s_pos = name_end;
+            }
+            return None;
+        }
+        pos = this_ext_end;
+    }
+    None
+}
+
+/// Emits valid TLS handshake records `[0x16, ver[0], ver[1], len_hi, len_lo, ...chunk]`
+/// whose payloads reassemble identically to `payload`.
+pub fn build_tls_records(ver: [u8; 2], payload: &[u8], split_points: &[usize]) -> Vec<Vec<u8>> {
+    if payload.is_empty() {
+        return vec![vec![0x16, ver[0], ver[1], 0, 0]];
+    }
+    let mut pts: Vec<usize> = split_points
+        .iter()
+        .copied()
+        .filter(|&p| p > 0 && p < payload.len())
+        .collect();
+    pts.sort_unstable();
+    pts.dedup();
+
+    let mut out = Vec::with_capacity(pts.len() + 1);
+    let mut prev = 0usize;
+    for pt in pts.into_iter().chain(std::iter::once(payload.len())) {
+        let mut cursor = prev;
+        while cursor < pt {
+            let chunk_end = (cursor + MAX_TLS_RECORD_PAYLOAD).min(pt);
+            let chunk = &payload[cursor..chunk_end];
+            let len = chunk.len() as u16;
+            let mut rec = Vec::with_capacity(5 + chunk.len());
+            rec.push(0x16);
+            rec.push(ver[0]);
+            rec.push(ver[1]);
+            rec.extend_from_slice(&len.to_be_bytes());
+            rec.extend_from_slice(chunk);
+            out.push(rec);
+            cursor = chunk_end;
+        }
+        prev = pt;
+    }
+    out
+}
+
+fn slice_raw_chunks(data: &[u8], split_points: &[usize]) -> Vec<Vec<u8>> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    let mut pts: Vec<usize> = split_points
+        .iter()
+        .copied()
+        .filter(|&p| p > 0 && p < data.len())
+        .collect();
+    pts.sort_unstable();
+    pts.dedup();
+
+    let mut out = Vec::with_capacity(pts.len() + 1);
+    let mut prev = 0usize;
+    for pt in pts.into_iter().chain(std::iter::once(data.len())) {
+        out.push(data[prev..pt].to_vec());
+        prev = pt;
+    }
+    out
+}
+
+pub fn fragment_client_hello(record: &[u8], strategy: BypassStrategy) -> Vec<Vec<u8>> {
+    if strategy == BypassStrategy::Direct
+        || record.len() < 6
+        || record[0] != 0x16
+        || record[1] != 0x03
+    {
+        return vec![record.to_vec()];
+    }
+    let rec_len = u16::from_be_bytes([record[3], record[4]]) as usize;
+    if record.len() < 5 + rec_len || record[5] != 0x01 {
+        return vec![record.to_vec()];
+    }
+    let ver = [record[1], record[2]];
+    let payload = &record[5..5 + rec_len];
+    let trailing = &record[5 + rec_len..];
+    let sni = find_tls_sni(payload);
+
+    let mut chunks = match strategy {
+        BypassStrategy::Direct => vec![record[..5 + rec_len].to_vec()],
+        BypassStrategy::TlsRecordSplitSni => {
+            if let Some((s, e)) = sni {
+                let mid = (s + ((e - s) / 2).max(2)).min(e);
+                build_tls_records(ver, payload, &[(s + 1).min(e), mid])
+            } else {
+                build_tls_records(ver, payload, &[payload.len() / 2])
+            }
+        }
+        BypassStrategy::TlsMultiFragment => {
+            if let Some((s, e)) = sni {
+                let step = ((e - s) / 4).max(3);
+                let mut pts = Vec::with_capacity(6);
+                for p in (s..e).step_by(step) {
+                    pts.push(p);
+                }
+                pts.push(e);
+                build_tls_records(ver, payload, &pts)
+            } else {
+                build_tls_records(ver, payload, &[payload.len() / 2])
+            }
+        }
+        BypassStrategy::TcpSplitSni => {
+            let rec_slice = &record[..5 + rec_len];
+            if let Some((s, e)) = sni {
+                let mid = (s + ((e - s) / 2).max(2)).min(e);
+                slice_raw_chunks(rec_slice, &[5 + (s + 1).min(e), 5 + mid])
+            } else {
+                slice_raw_chunks(rec_slice, &[rec_slice.len() / 2])
+            }
+        }
+    };
+
+    if !trailing.is_empty() {
+        chunks.push(trailing.to_vec());
+    }
+    chunks
+}
+
+fn parse_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let end_bracket = rest.find(']')?;
+        let host = &rest[..end_bracket];
+        let after = &rest[end_bracket + 1..];
+        let port = if let Some(p_str) = after.strip_prefix(':') {
+            p_str.parse::<u16>().ok()?
+        } else if after.is_empty() {
+            default_port
+        } else {
+            return None;
+        };
+        if host.is_empty() || port == 0 {
+            return None;
+        }
+        return Some((host.to_string(), port));
+    }
+    if let Some((h, p_str)) = trimmed.rsplit_once(':') {
+        if !h.contains(':') {
+            let port = p_str.parse::<u16>().ok()?;
+            if h.is_empty() || port == 0 {
+                return None;
+            }
+            return Some((h.to_string(), port));
+        }
+    }
+    Some((trimmed.to_string(), default_port))
+}
+
+struct ParsedProxyUrl {
+    is_socks5: bool,
+    host: String,
+    port: u16,
+    auth: Option<(String, String)>,
+}
+
+fn parse_custom_proxy_url(raw: &str) -> io::Result<ParsedProxyUrl> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let (is_socks5, default_port, rest) = if lower.starts_with("http://") {
+        (false, 8080u16, &trimmed[7..])
+    } else if lower.starts_with("socks5://") {
+        (true, 1080u16, &trimmed[9..])
+    } else if lower.starts_with("socks5h://") {
+        (true, 1080u16, &trimmed[10..])
+    } else {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "unsupported custom_proxy scheme (expected http:// or socks5://)",
+        ));
+    };
+
+    let authority_part = rest.split('/').next().unwrap_or("");
+    let (auth, host_port) = if let Some((creds, hp)) = authority_part.rsplit_once('@') {
+        let (user, pass) = creds.split_once(':').unwrap_or((creds, ""));
+        (Some((user.to_string(), pass.to_string())), hp)
+    } else {
+        (None, authority_part)
+    };
+
+    let (host, port) = parse_host_port(host_port, default_port).ok_or_else(|| {
+        io::Error::new(ErrorKind::InvalidInput, "invalid custom_proxy host:port")
+    })?;
+    Ok(ParsedProxyUrl {
+        is_socks5,
+        host,
+        port,
+        auth,
+    })
+}
+
+fn connect_tcp_with_timeout(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let bare = strip_ip_brackets(host);
+    let mut last_err = None;
+    for sa in (bare, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&sa, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::new(ErrorKind::NotFound, "proxy host unresolved")))
+}
+
+pub fn connect_via_custom_proxy(
+    proxy_url: &str,
+    target_host: &str,
+    target_port: u16,
+) -> io::Result<TcpStream> {
+    let parsed = parse_custom_proxy_url(proxy_url)?;
+    let mut stream = connect_tcp_with_timeout(&parsed.host, parsed.port, CONNECT_TIMEOUT)?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT));
+
+    if parsed.is_socks5 {
+        // Greeting: version 5, 1 or 2 auth methods
+        if parsed.auth.is_some() {
+            stream.write_all(&[0x05, 0x02, 0x00, 0x02])?;
+        } else {
+            stream.write_all(&[0x05, 0x01, 0x00])?;
+        }
+        stream.flush()?;
+
+        let mut choice = [0u8; 2];
+        stream.read_exact(&mut choice)?;
+        if choice[0] != 0x05 {
+            return Err(io::Error::new(ErrorKind::InvalidData, "invalid SOCKS5 greeting"));
+        }
+        match choice[1] {
+            0x00 => {}
+            0x02 => {
+                let Some((user, pass)) = parsed.auth else {
+                    return Err(io::Error::new(ErrorKind::PermissionDenied, "SOCKS5 auth required"));
+                };
+                let ub = user.as_bytes();
+                let pb = pass.as_bytes();
+                if ub.len() > 255 || pb.len() > 255 {
+                    return Err(io::Error::new(ErrorKind::InvalidInput, "SOCKS5 credentials too long"));
+                }
+                let mut auth_req = Vec::with_capacity(3 + ub.len() + pb.len());
+                auth_req.push(0x01);
+                auth_req.push(ub.len() as u8);
+                auth_req.extend_from_slice(ub);
+                auth_req.push(pb.len() as u8);
+                auth_req.extend_from_slice(pb);
+                stream.write_all(&auth_req)?;
+                stream.flush()?;
+
+                let mut auth_resp = [0u8; 2];
+                stream.read_exact(&mut auth_resp)?;
+                if auth_resp[1] != 0x00 {
+                    return Err(io::Error::new(ErrorKind::PermissionDenied, "SOCKS5 auth rejected"));
+                }
+            }
+            _ => {
+                return Err(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "SOCKS5 auth method unsupported",
+                ));
+            }
+        }
+
+        // CONNECT with ATYP=0x03 (remote DNS)
+        let hb = target_host.as_bytes();
+        if hb.is_empty() || hb.len() > 255 {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "invalid target host length"));
+        }
+        let mut req = Vec::with_capacity(7 + hb.len());
+        req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, hb.len() as u8]);
+        req.extend_from_slice(hb);
+        req.extend_from_slice(&target_port.to_be_bytes());
+        stream.write_all(&req)?;
+        stream.flush()?;
+
+        let mut hdr = [0u8; 4];
+        stream.read_exact(&mut hdr)?;
+        if hdr[0] != 0x05 || hdr[1] != 0x00 {
+            return Err(io::Error::new(
+                ErrorKind::ConnectionRefused,
+                format!("SOCKS5 connect failed with code {}", hdr[1]),
+            ));
+        }
+        match hdr[3] {
+            0x01 => {
+                let mut skip = [0u8; 6];
+                stream.read_exact(&mut skip)?;
+            }
+            0x03 => {
+                let mut len = [0u8; 1];
+                stream.read_exact(&mut len)?;
+                let mut skip = vec![0u8; len[0] as usize + 2];
+                stream.read_exact(&mut skip)?;
+            }
+            0x04 => {
+                let mut skip = [0u8; 18];
+                stream.read_exact(&mut skip)?;
+            }
+            _ => {
+                return Err(io::Error::new(ErrorKind::InvalidData, "invalid SOCKS5 ATYP"));
+            }
+        }
+    } else {
+        // HTTP CONNECT upstream proxy
+        let authority = if target_host.contains(':') {
+            format!("[{}]:{}", target_host, target_port)
+        } else {
+            format!("{}:{}", target_host, target_port)
+        };
+        let mut req = format!(
+            "CONNECT {} HTTP/1.1\r\nHost: {}\r\nProxy-Connection: Keep-Alive\r\n",
+            authority, authority
+        );
+        if let Some((user, pass)) = parsed.auth {
+            let token = base64::engine::general_purpose::STANDARD
+                .encode(format!("{}:{}", user, pass).as_bytes());
+            req.push_str(&format!("Proxy-Authorization: Basic {}\r\n", token));
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes())?;
+        stream.flush()?;
+
+        let (hdr_bytes, _) = read_http_header(&mut stream)?;
+        let status_line = std::str::from_utf8(&hdr_bytes)
+            .unwrap_or("")
+            .lines()
+            .next()
+            .unwrap_or("");
+        let ok = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse::<u16>().ok())
+            .is_some_and(|code| (200..300).contains(&code));
+        if !ok {
+            return Err(io::Error::new(
+                ErrorKind::ConnectionRefused,
+                "upstream HTTP proxy rejected CONNECT",
+            ));
+        }
+    }
+
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+    Ok(stream)
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+fn read_http_header(stream: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 2048];
+    loop {
+        if let Some(end) = find_header_end(&buf) {
+            let leftover = buf.split_off(end);
+            return Ok((buf, leftover));
+        }
+        if buf.len() >= MAX_HEADER_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "HTTP proxy header exceeded 16 KB",
+            ));
+        }
+        let max_read = (MAX_HEADER_BYTES - buf.len()).min(tmp.len());
+        match stream.read(&mut tmp[..max_read]) {
+            Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "EOF reading header")),
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn read_initial_payload(client: &mut TcpStream, leftover: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let mut buf = leftover.to_vec();
+    let mut tmp = [0u8; 4096];
+
+    while buf.len() < 5 {
+        match client.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                if buf.is_empty() {
+                    return Err(e);
+                }
+                break;
+            }
+        }
+    }
+
+    if buf.is_empty() {
+        return Err(io::Error::new(ErrorKind::UnexpectedEof, "empty client payload"));
+    }
+
+    if buf.len() >= 5 && buf[0] == 0x16 && buf[1] == 0x03 {
+        let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+        if rec_len <= MAX_TLS_RECORD_PAYLOAD {
+            let total = 5 + rec_len;
+            while buf.len() < total {
+                let need = (total - buf.len()).min(tmp.len());
+                match client.read(&mut tmp[..need]) {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            ErrorKind::UnexpectedEof,
+                            "EOF inside TLS ClientHello",
+                        ));
+                    }
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            let trailing = buf.split_off(total);
+            return Ok((buf, trailing));
+        }
+    }
+
+    Ok((buf, Vec::new()))
+}
+
+fn handle_client(mut client: TcpStream, ctx: Arc<ProxyContext>) {
+    let _ = client.set_nodelay(true);
+    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
+
+    let Ok((hdr_bytes, leftover)) = read_http_header(&mut client) else {
+        return;
+    };
+    let Ok(hdr_str) = std::str::from_utf8(&hdr_bytes) else {
+        return;
+    };
+    let first_line = hdr_str.lines().next().unwrap_or("").trim_end_matches('\r');
+    let mut parts = first_line.split_whitespace();
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        return;
+    };
+
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let Some((host, port)) = parse_host_port(target, 443) else {
+            let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            return;
+        };
+        handle_connect(client, &ctx, &host, port, leftover);
+    } else {
+        handle_plain_http(client, &ctx, method, target, version, hdr_str, leftover);
+    }
+}
+
+fn build_strategy_order(
+    cfg: &BypassConfig,
+    host_lower: &str,
+    cache: &RwLock<HashMap<String, BypassStrategy>>,
+) -> Vec<BypassStrategy> {
+    if !cfg.enabled || cfg.mode == BypassMode::Off || is_local_host(host_lower) {
+        return vec![BypassStrategy::Direct];
+    }
+    let mut out = Vec::with_capacity(5);
+    let mut push_unique = |s: BypassStrategy| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    match cfg.mode {
+        BypassMode::Auto => {
+            if let Ok(guard) = cache.read() {
+                if let Some(&cached) = guard.get(host_lower) {
+                    push_unique(cached);
+                }
+            }
+            push_unique(BypassStrategy::TlsRecordSplitSni);
+            push_unique(BypassStrategy::TlsMultiFragment);
+            push_unique(BypassStrategy::TcpSplitSni);
+            push_unique(BypassStrategy::Direct);
+        }
+        BypassMode::TlsRecordSplit => {
+            push_unique(BypassStrategy::TlsRecordSplitSni);
+            push_unique(BypassStrategy::Direct);
+        }
+        BypassMode::TlsMultiFragment => {
+            push_unique(BypassStrategy::TlsMultiFragment);
+            push_unique(BypassStrategy::Direct);
+        }
+        BypassMode::TcpSplit => {
+            push_unique(BypassStrategy::TcpSplitSni);
+            push_unique(BypassStrategy::Direct);
+        }
+        BypassMode::Off => push_unique(BypassStrategy::Direct),
+    }
+    out
+}
+
+fn handle_connect(
+    mut client: TcpStream,
+    ctx: &ProxyContext,
+    host: &str,
+    port: u16,
+    leftover: Vec<u8>,
+) {
+    let cfg = ctx
+        .config
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: true,
+            custom_proxy: String::new(),
+        });
+
+    if !cfg.custom_proxy.is_empty() {
+        let Ok(mut upstream) = connect_via_custom_proxy(&cfg.custom_proxy, host, port) else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+            return;
+        };
+        if client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .is_err()
+        {
+            return;
+        }
+        let _ = client.flush();
+        let _ = client.set_read_timeout(None);
+        let _ = client.set_write_timeout(None);
+        if !leftover.is_empty() && upstream.write_all(&leftover).is_err() {
+            return;
+        }
+        relay(client, upstream);
+        return;
+    }
+
+    if client
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .is_err()
+    {
+        return;
+    }
+    let _ = client.flush();
+
+    let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+    let Ok((initial_record, extra_trailing)) = read_initial_payload(&mut client, &leftover) else {
+        return;
+    };
+
+    let Ok(ips) = ctx.resolve_host(host, port, cfg.doh_enabled) else {
+        return;
+    };
+    if ips.is_empty() {
+        return;
+    }
+
+    let host_lower = strip_ip_brackets(host).to_ascii_lowercase();
+    let strategies = build_strategy_order(&cfg, &host_lower, &ctx.strategy_cache);
+    let total_strats = strategies.len();
+    let mut server_buf = [0u8; 4096];
+
+    for (s_idx, strategy) in strategies.into_iter().enumerate() {
+        let chunks = fragment_client_hello(&initial_record, strategy);
+        let pace = match strategy {
+            BypassStrategy::TlsRecordSplitSni | BypassStrategy::TcpSplitSni => {
+                Duration::from_millis(2)
+            }
+            BypassStrategy::TlsMultiFragment => Duration::from_millis(1),
+            BypassStrategy::Direct => Duration::ZERO,
+        };
+
+        let has_fallback = s_idx + 1 < total_strats && strategy != BypassStrategy::Direct;
+        let ip_limit = if has_fallback { 1 } else { 2 };
+        let attempt_timeout = if has_fallback {
+            Duration::from_millis(2500)
+        } else {
+            READ_TIMEOUT
+        };
+
+        for ip in ips.iter().take(ip_limit) {
+            let addr = SocketAddr::new(*ip, port);
+            let Ok(mut upstream) = TcpStream::connect_timeout(&addr, attempt_timeout) else {
+                continue;
+            };
+            let _ = upstream.set_nodelay(true);
+            let _ = upstream.set_write_timeout(Some(attempt_timeout));
+
+            let mut write_ok = true;
+            for (idx, chunk) in chunks.iter().enumerate() {
+                if upstream.write_all(chunk).is_err() {
+                    write_ok = false;
+                    break;
+                }
+                if !pace.is_zero() && idx + 1 < chunks.len() {
+                    let _ = upstream.flush();
+                    thread::sleep(pace);
+                }
+            }
+            if !write_ok || upstream.flush().is_err() {
+                continue;
+            }
+
+            let _ = upstream.set_read_timeout(Some(attempt_timeout));
+            match upstream.read(&mut server_buf) {
+                Ok(n) if n > 0 => {
+                    if initial_record[0] == 0x16
+                        && server_buf[0] == 0x15
+                        && strategy != BypassStrategy::Direct
+                    {
+                        continue;
+                    }
+                    if cfg.enabled && cfg.mode != BypassMode::Off && !is_local_host(&host_lower) {
+                        if let Ok(mut cache) = ctx.strategy_cache.write() {
+                            if cache.len() > 512 {
+                                cache.clear();
+                            }
+                            cache.insert(host_lower, strategy);
+                        }
+                    }
+
+                    let _ = client.set_read_timeout(None);
+                    let _ = client.set_write_timeout(None);
+                    let _ = upstream.set_read_timeout(None);
+                    let _ = upstream.set_write_timeout(None);
+
+                    if client.write_all(&server_buf[..n]).is_err() {
+                        return;
+                    }
+                    let _ = client.flush();
+                    if !extra_trailing.is_empty() && upstream.write_all(&extra_trailing).is_err() {
+                        return;
+                    }
+                    relay(client, upstream);
+                    return;
+                }
+                _ => continue,
+            }
+        }
+    }
+}
+
+fn parse_absolute_http_uri(target: &str) -> Option<(String, u16, String)> {
+    let lower = target.to_ascii_lowercase();
+    let rest = if lower.starts_with("http://") {
+        &target[7..]
+    } else {
+        return None;
+    };
+    let split_idx = rest.find(['/', '?']);
+    let (authority, path) = match split_idx {
+        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
+        Some(i) => (&rest[..i], format!("/{}", &rest[i..])),
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = parse_host_port(authority, 80)?;
+    Some((host, port, path))
+}
+
+fn handle_plain_http(
+    mut client: TcpStream,
+    ctx: &ProxyContext,
+    method: &str,
+    target: &str,
+    version: &str,
+    hdr_str: &str,
+    leftover: Vec<u8>,
+) {
+    let Some((host, port, origin_path)) = parse_absolute_http_uri(target) else {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        return;
+    };
+
+    let cfg = ctx
+        .config
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: true,
+            custom_proxy: String::new(),
+        });
+
+    let mut rewritten = String::with_capacity(hdr_str.len());
+    rewritten.push_str(&format!("{} {} {}\r\n", method, origin_path, version));
+    for line in hdr_str.split("\r\n").skip(1) {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("proxy-connection") {
+                rewritten.push_str(&format!("Connection:{}\r\n", v));
+                continue;
+            }
+        }
+        rewritten.push_str(line);
+        rewritten.push_str("\r\n");
+    }
+    rewritten.push_str("\r\n");
+
+    let mut upstream = if !cfg.custom_proxy.is_empty() {
+        match connect_via_custom_proxy(&cfg.custom_proxy, &host, port) {
+            Ok(s) => s,
+            Err(_) => {
+                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                return;
+            }
+        }
+    } else {
+        let Ok(ips) = ctx.resolve_host(&host, port, cfg.doh_enabled) else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+            return;
+        };
+        let mut connected = None;
+        for ip in ips.iter().take(2) {
+            if let Ok(s) = TcpStream::connect_timeout(&SocketAddr::new(*ip, port), CONNECT_TIMEOUT) {
+                connected = Some(s);
+                break;
+            }
+        }
+        let Some(s) = connected else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+            return;
+        };
+        s
+    };
+
+    let _ = upstream.set_nodelay(true);
+    let _ = client.set_read_timeout(None);
+    let _ = client.set_write_timeout(None);
+    let _ = upstream.set_read_timeout(None);
+    let _ = upstream.set_write_timeout(None);
+
+    let raw_req = rewritten.as_bytes();
+    let split_http = cfg.enabled
+        && cfg.mode != BypassMode::Off
+        && cfg.custom_proxy.is_empty()
+        && !is_local_host(&host);
+    if split_http {
+        if let Some(pos) = rewritten.to_ascii_lowercase().find("\r\nhost:") {
+            let split_at = pos + 4; // splits inside "Host:" -> "\r\nHo" | "st:..."
+            if upstream.write_all(&raw_req[..split_at]).is_err()
+                || upstream.flush().is_err()
+                || {
+                    thread::sleep(Duration::from_millis(1));
+                    upstream.write_all(&raw_req[split_at..]).is_err()
+                }
+            {
+                return;
+            }
+        } else if upstream.write_all(raw_req).is_err() {
+            return;
+        }
+    } else if upstream.write_all(raw_req).is_err() {
+        return;
+    }
+
+    if !leftover.is_empty() && upstream.write_all(&leftover).is_err() {
+        return;
+    }
+    let _ = upstream.flush();
+
+    relay(client, upstream);
+}
+
+fn copy_and_shutdown(mut src: TcpStream, mut dst: TcpStream) {
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if dst.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let _ = dst.shutdown(Shutdown::Write);
+}
+
+fn relay(client: TcpStream, upstream: TcpStream) {
+    let Ok(c_clone) = client.try_clone() else {
+        return;
+    };
+    let Ok(u_clone) = upstream.try_clone() else {
+        return;
+    };
+
+    let t = thread::Builder::new()
+        .name("aurawave-bypass-relay".to_string())
+        .spawn(move || copy_and_shutdown(client, u_clone));
+
+    copy_and_shutdown(upstream, c_clone);
+    if let Ok(handle) = t {
+        let _ = handle.join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_mock_client_hello(host: &str, padding_ext_len: usize, trailing_ext: bool) -> Vec<u8> {
+        let mut exts = Vec::new();
+        if padding_ext_len > 0 {
+            // Simulate large PQ key_share (0x0033) before SNI
+            exts.extend_from_slice(&[0x00, 0x33]);
+            exts.extend_from_slice(&(padding_ext_len as u16).to_be_bytes());
+            exts.extend(std::iter::repeat(0xABu8).take(padding_ext_len));
+        }
+
+        // server_name extension (0x0000)
+        let hb = host.as_bytes();
+        let sni_entry_len = 1 + 2 + hb.len();
+        let sni_list_len = sni_entry_len;
+        let sni_ext_len = 2 + sni_list_len;
+        exts.extend_from_slice(&[0x00, 0x00]);
+        exts.extend_from_slice(&(sni_ext_len as u16).to_be_bytes());
+        exts.extend_from_slice(&(sni_list_len as u16).to_be_bytes());
+        exts.push(0x00); // host_name
+        exts.extend_from_slice(&(hb.len() as u16).to_be_bytes());
+        exts.extend_from_slice(hb);
+
+        if trailing_ext {
+            // supported_versions (0x002b) after SNI
+            exts.extend_from_slice(&[0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]);
+        }
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&[0x03, 0x03]); // legacy_version TLS 1.2
+        body.extend_from_slice(&[0x11u8; 32]); // random
+        body.push(32); // session_id len
+        body.extend_from_slice(&[0x22u8; 32]); // session_id
+        body.extend_from_slice(&[0x00, 0x04, 0x13, 0x01, 0x13, 0x02]); // cipher suites
+        body.extend_from_slice(&[0x01, 0x00]); // compression methods
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(&exts);
+
+        let hs_len = body.len();
+        let mut payload = Vec::with_capacity(4 + hs_len);
+        payload.push(0x01); // ClientHello
+        payload.push(((hs_len >> 16) & 0xFF) as u8);
+        payload.push(((hs_len >> 8) & 0xFF) as u8);
+        payload.push((hs_len & 0xFF) as u8);
+        payload.extend_from_slice(&body);
+        payload
+    }
+
+    fn wrap_tls_record(payload: &[u8]) -> Vec<u8> {
+        let mut rec = Vec::with_capacity(5 + payload.len());
+        rec.extend_from_slice(&[0x16, 0x03, 0x01]);
+        rec.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        rec.extend_from_slice(payload);
+        rec
+    }
+
+    #[test]
+    fn tls_sni_parser_finds_exact_hostname_offset() {
+        let std_payload = build_mock_client_hello("soundcloud.com", 0, true);
+        let (s, e) = find_tls_sni(&std_payload).expect("SNI should be found");
+        assert_eq!(&std_payload[s..e], b"soundcloud.com");
+
+        let pq_payload = build_mock_client_hello("api-v2.soundcloud.com", 1400, true);
+        assert!(pq_payload.len() > 1400);
+        let (s2, e2) = find_tls_sni(&pq_payload).expect("PQ SNI should be found");
+        assert_eq!(&pq_payload[s2..e2], b"api-v2.soundcloud.com");
+
+        assert!(find_tls_sni(&[0x02, 0x00, 0x00, 0x05, 0x03, 0x03]).is_none());
+        assert!(find_tls_sni(&std_payload[..20]).is_none());
+    }
+
+    #[test]
+    fn tls_record_fragmentation_preserves_bytes_and_splits_sni() {
+        let payload = build_mock_client_hello("soundcloud.com", 120, true);
+        let record = wrap_tls_record(&payload);
+        let needle = b"soundcloud.com";
+
+        for strat in [
+            BypassStrategy::TlsRecordSplitSni,
+            BypassStrategy::TlsMultiFragment,
+        ] {
+            let frags = fragment_client_hello(&record, strat);
+            assert!(frags.len() >= 3);
+            let mut reassembled = Vec::new();
+            for f in &frags {
+                assert_eq!(f[0], 0x16);
+                assert_eq!(&f[1..3], &[0x03, 0x01]);
+                let flen = u16::from_be_bytes([f[3], f[4]]) as usize;
+                assert_eq!(flen, f.len() - 5);
+                assert!(!f.windows(needle.len()).any(|w| w == needle));
+                reassembled.extend_from_slice(&f[5..]);
+            }
+            assert_eq!(reassembled, payload);
+        }
+
+        let tcp_chunks = fragment_client_hello(&record, BypassStrategy::TcpSplitSni);
+        assert!(tcp_chunks.len() >= 3);
+        let mut raw_reassembled = Vec::new();
+        for c in &tcp_chunks {
+            assert!(!c.windows(needle.len()).any(|w| w == needle));
+            raw_reassembled.extend_from_slice(c);
+        }
+        assert_eq!(raw_reassembled, record);
+    }
+
+    #[test]
+    fn local_proxy_connect_roundtrip_over_loopback() {
+        let payload = build_mock_client_hello("soundcloud.com", 0, true);
+        let record = wrap_tls_record(&payload);
+        let expected_payload = payload.clone();
+
+        let server_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server_port = server_listener.local_addr().unwrap().port();
+        let srv_thread = thread::spawn(move || {
+            let (mut sock, _) = server_listener.accept().unwrap();
+            let mut hdr = [0u8; 5];
+            sock.read_exact(&mut hdr).unwrap();
+            assert_eq!(hdr[0], 0x16);
+            let len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+            let mut body = vec![0u8; len];
+            sock.read_exact(&mut body).unwrap();
+            assert_eq!(body, expected_payload);
+
+            // Mock ServerHello
+            sock.write_all(&[0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00])
+                .unwrap();
+            sock.flush().unwrap();
+
+            let mut echo_buf = [0u8; 16];
+            let n = sock.read(&mut echo_buf).unwrap();
+            sock.write_all(&echo_buf[..n]).unwrap();
+            sock.flush().unwrap();
+        });
+
+        let proxy = BypassProxy::start(BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: false,
+            custom_proxy: String::new(),
+        })
+        .unwrap();
+
+        let mut client =
+            TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy.port()))).unwrap();
+        let connect_req = format!(
+            "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            server_port, server_port
+        );
+        client.write_all(connect_req.as_bytes()).unwrap();
+        let (resp_hdr, extra) = read_http_header(&mut client).unwrap();
+        let resp_str = std::str::from_utf8(&resp_hdr).unwrap();
+        assert!(resp_str.contains("200 Connection Established"));
+        assert!(extra.is_empty());
+
+        client.write_all(&record).unwrap();
+        client.flush().unwrap();
+
+        let mut sh = [0u8; 10];
+        client.read_exact(&mut sh).unwrap();
+        assert_eq!(&sh, &[0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00]);
+
+        client.write_all(b"PING").unwrap();
+        client.flush().unwrap();
+        let mut pong = [0u8; 4];
+        client.read_exact(&mut pong).unwrap();
+        assert_eq!(&pong, b"PING");
+
+        proxy.shutdown();
+        let _ = srv_thread.join();
+    }
+
+    #[test]
+    fn local_proxy_auto_failover_recovers_from_dpi_reset() {
+        let host = "dpi-blocked.soundcloud.test";
+        let payload = build_mock_client_hello(host, 64, true);
+        let record = wrap_tls_record(&payload);
+        let expected_payload = payload.clone();
+
+        let server_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server_port = server_listener.local_addr().unwrap().port();
+        let srv_thread = thread::spawn(move || {
+            // Attempt 1 (TlsRecordSplitSni): simulate DPI drop/reset before ServerHello
+            {
+                let (mut s1, _) = server_listener.accept().unwrap();
+                let mut tmp = [0u8; 256];
+                let _ = s1.read(&mut tmp);
+                drop(s1);
+            }
+            // Attempt 2 (TlsMultiFragment): read fragmented records and reassemble
+            {
+                let (mut s2, _) = server_listener.accept().unwrap();
+                let mut reassembled = Vec::new();
+                while reassembled.len() < expected_payload.len() {
+                    let mut hdr = [0u8; 5];
+                    s2.read_exact(&mut hdr).unwrap();
+                    assert_eq!(hdr[0], 0x16);
+                    let rlen = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+                    let mut chunk = vec![0u8; rlen];
+                    s2.read_exact(&mut chunk).unwrap();
+                    reassembled.extend_from_slice(&chunk);
+                }
+                assert_eq!(reassembled, expected_payload);
+
+                s2.write_all(&[0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00])
+                    .unwrap();
+                s2.flush().unwrap();
+
+                let mut echo_buf = [0u8; 16];
+                let n = s2.read(&mut echo_buf).unwrap();
+                s2.write_all(&echo_buf[..n]).unwrap();
+                s2.flush().unwrap();
+            }
+        });
+
+        let proxy = BypassProxy::start(BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: true,
+            custom_proxy: String::new(),
+        })
+        .unwrap();
+
+        // Pre-seed DoH cache so host resolves to loopback without external DNS
+        {
+            let mut cache = proxy.ctx.doh_cache.write().unwrap();
+            cache.insert(
+                host.to_string(),
+                (
+                    vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                    Instant::now() + Duration::from_secs(60),
+                ),
+            );
+        }
+
+        let mut client =
+            TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy.port()))).unwrap();
+        let connect_req = format!(
+            "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+            host, server_port, host, server_port
+        );
+        client.write_all(connect_req.as_bytes()).unwrap();
+        let (resp_hdr, _) = read_http_header(&mut client).unwrap();
+        assert!(std::str::from_utf8(&resp_hdr)
+            .unwrap()
+            .contains("200 Connection Established"));
+
+        client.write_all(&record).unwrap();
+        client.flush().unwrap();
+
+        let mut sh = [0u8; 10];
+        client.read_exact(&mut sh).unwrap();
+        assert_eq!(&sh, &[0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00]);
+
+        client.write_all(b"RECOVERED").unwrap();
+        client.flush().unwrap();
+        let mut out = [0u8; 9];
+        client.read_exact(&mut out).unwrap();
+        assert_eq!(&out, b"RECOVERED");
+
+        let cached_strat = proxy
+            .ctx
+            .strategy_cache
+            .read()
+            .unwrap()
+            .get(host)
+            .copied();
+        assert_eq!(cached_strat, Some(BypassStrategy::TlsMultiFragment));
+
+        proxy.shutdown();
+        let _ = srv_thread.join();
+    }
+
+    #[test]
+    fn local_proxy_auto_failover_recovers_from_tls_alert() {
+        let host = "alert-test.soundcloud.test";
+        let payload = build_mock_client_hello(host, 64, true);
+        let record = wrap_tls_record(&payload);
+        let expected_payload = payload.clone();
+
+        let server_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server_port = server_listener.local_addr().unwrap().port();
+        let srv_thread = thread::spawn(move || {
+            // Attempt 1 (TlsRecordSplitSni): return fatal TLS Alert (0x15)
+            {
+                let (mut s1, _) = server_listener.accept().unwrap();
+                let mut tmp = [0u8; 512];
+                let _ = s1.read(&mut tmp);
+                s1.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28])
+                    .unwrap();
+                s1.flush().unwrap();
+            }
+            // Attempt 2 (TlsMultiFragment): respond with ServerHello
+            {
+                let (mut s2, _) = server_listener.accept().unwrap();
+                let mut reassembled = Vec::new();
+                while reassembled.len() < expected_payload.len() {
+                    let mut hdr = [0u8; 5];
+                    s2.read_exact(&mut hdr).unwrap();
+                    assert_eq!(hdr[0], 0x16);
+                    let rlen = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+                    let mut chunk = vec![0u8; rlen];
+                    s2.read_exact(&mut chunk).unwrap();
+                    reassembled.extend_from_slice(&chunk);
+                }
+                assert_eq!(reassembled, expected_payload);
+
+                s2.write_all(&[0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00])
+                    .unwrap();
+                s2.flush().unwrap();
+
+                let mut echo_buf = [0u8; 16];
+                let n = s2.read(&mut echo_buf).unwrap();
+                s2.write_all(&echo_buf[..n]).unwrap();
+                s2.flush().unwrap();
+            }
+        });
+
+        let proxy = BypassProxy::start(BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: true,
+            custom_proxy: String::new(),
+        })
+        .unwrap();
+
+        {
+            let mut cache = proxy.ctx.doh_cache.write().unwrap();
+            cache.insert(
+                host.to_string(),
+                (
+                    vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                    Instant::now() + Duration::from_secs(60),
+                ),
+            );
+        }
+
+        let mut client =
+            TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy.port()))).unwrap();
+        let connect_req = format!(
+            "CONNECT {}:{} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+            host, server_port, host, server_port
+        );
+        client.write_all(connect_req.as_bytes()).unwrap();
+        let (resp_hdr, _) = read_http_header(&mut client).unwrap();
+        assert!(std::str::from_utf8(&resp_hdr)
+            .unwrap()
+            .contains("200 Connection Established"));
+
+        client.write_all(&record).unwrap();
+        client.flush().unwrap();
+
+        let mut sh = [0u8; 10];
+        client.read_exact(&mut sh).unwrap();
+        assert_eq!(&sh, &[0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0x00, 0x00, 0x01, 0x00]);
+
+        client.write_all(b"ALERT_OK").unwrap();
+        client.flush().unwrap();
+        let mut out = [0u8; 8];
+        client.read_exact(&mut out).unwrap();
+        assert_eq!(&out, b"ALERT_OK");
+
+        let cached_strat = proxy
+            .ctx
+            .strategy_cache
+            .read()
+            .unwrap()
+            .get(host)
+            .copied();
+        assert_eq!(cached_strat, Some(BypassStrategy::TlsMultiFragment));
+
+        proxy.shutdown();
+        let _ = srv_thread.join();
+    }
+}
