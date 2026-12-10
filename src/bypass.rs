@@ -12,7 +12,7 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
 };
 
-use crate::settings::AppSettings;
+use crate::settings::{normalize_proxy_scope, AppSettings};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_TLS_RECORD_PAYLOAD: usize = 16 * 1024;
@@ -90,6 +90,7 @@ pub struct BypassConfig {
     pub mode: BypassMode,
     pub doh_enabled: bool,
     pub custom_proxy: String,
+    pub proxy_scope: String,
 }
 
 impl BypassConfig {
@@ -99,6 +100,7 @@ impl BypassConfig {
             mode: BypassMode::from_str_lossy(&s.dpi_bypass_mode),
             doh_enabled: s.doh_enabled,
             custom_proxy: s.custom_proxy.trim().to_string(),
+            proxy_scope: normalize_proxy_scope(&s.proxy_scope).to_string(),
         }
     }
 
@@ -106,6 +108,87 @@ impl BypassConfig {
         self.enabled
             && (self.mode != BypassMode::Off || self.doh_enabled || !self.custom_proxy.is_empty())
     }
+}
+
+pub fn should_use_custom_proxy(host: &str, scope: &str) -> bool {
+    let bare = strip_ip_brackets(host).trim().to_ascii_lowercase();
+    if bare.is_empty() || is_local_host(&bare) {
+        return false;
+    }
+    if scope.trim().eq_ignore_ascii_case("all") {
+        return true;
+    }
+    bare == "soundcloud.com"
+        || bare.ends_with(".soundcloud.com")
+        || bare == "sndcdn.com"
+        || bare.ends_with(".sndcdn.com")
+        || bare == "soundcloud.cloud"
+        || bare.ends_with(".soundcloud.cloud")
+        || bare == "lrclib.net"
+        || bare.ends_with(".lrclib.net")
+        || bare == "1.1.1.1"
+}
+
+const LOCAL_PROXY_CANDIDATES: &[(&str, &str, u16)] = &[
+    ("socks5://127.0.0.1:40000", "Cloudflare WARP", 40000),
+    ("socks5://127.0.0.1:10808", "v2rayN / Hiddify (SOCKS5)", 10808),
+    ("http://127.0.0.1:10809", "v2rayN / Hiddify (HTTP)", 10809),
+    ("socks5://127.0.0.1:12334", "Hiddify (SOCKS5)", 12334),
+    ("http://127.0.0.1:12335", "Hiddify (HTTP)", 12335),
+    ("socks5://127.0.0.1:2080", "Nekoray / Nekobox (SOCKS5)", 2080),
+    ("http://127.0.0.1:2081", "Nekoray / Nekobox (HTTP)", 2081),
+    ("http://127.0.0.1:7890", "Clash / Mihomo (HTTP)", 7890),
+    ("socks5://127.0.0.1:7891", "Clash / Mihomo (SOCKS5)", 7891),
+    ("socks5://127.0.0.1:1080", "Local SOCKS5 (1080)", 1080),
+    ("socks5://127.0.0.1:9050", "Tor (9050)", 9050),
+    ("socks5://127.0.0.1:9150", "Tor Browser (9150)", 9150),
+];
+
+pub fn auto_detect_local_proxy() -> Option<(String, &'static str)> {
+    let timeout = Duration::from_millis(180);
+    for &(url, label, port) in LOCAL_PROXY_CANDIDATES {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        if let Ok(stream) = TcpStream::connect_timeout(&addr, timeout) {
+            drop(stream);
+            return Some((url.to_string(), label));
+        }
+    }
+    None
+}
+
+pub fn parse_cdn_trace_country(body: &str) -> Option<String> {
+    for line in body.lines() {
+        if let Some(code) = line.trim().strip_prefix("loc=") {
+            let trimmed = code.trim().to_ascii_uppercase();
+            if trimmed.len() == 2 && trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+pub fn check_exit_region() -> Result<(String, bool), String> {
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(5));
+    if let Some(proxy_url) = active_proxy_url() {
+        if let Ok(proxy) = ureq::Proxy::new(&proxy_url) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    let agent = builder.build();
+    let resp = agent
+        .get("https://1.1.1.1/cdn-cgi/trace")
+        .call()
+        .map_err(|e| format!("Network error: {}", e))?;
+    let body = resp
+        .into_string()
+        .map_err(|e| format!("Read error: {}", e))?;
+    let code = parse_cdn_trace_country(&body)
+        .ok_or_else(|| "Country code not found in trace".to_string())?;
+    let unrestricted = !matches!(code.as_str(), "RU" | "BY" | "CN" | "IR" | "KP");
+    Ok((code, unrestricted))
 }
 
 struct DohEntry {
@@ -235,7 +318,7 @@ impl BypassProxy {
 
     pub fn webview2_browser_args(&self) -> String {
         format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required --disable-quic --proxy-server=http://127.0.0.1:{} --proxy-bypass-list=\"localhost;127.0.0.1;[::1]\"",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess,Translate --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required --disable-quic --proxy-server=http://127.0.0.1:{} --proxy-bypass-list=\"localhost;127.0.0.1;[::1]\"",
             self.port()
         )
     }
@@ -693,6 +776,8 @@ fn parse_custom_proxy_url(raw: &str) -> io::Result<ParsedProxyUrl> {
     let lower = trimmed.to_ascii_lowercase();
     let (is_socks5, default_port, rest) = if lower.starts_with("http://") {
         (false, 8080u16, &trimmed[7..])
+    } else if lower.starts_with("https://") {
+        (false, 443u16, &trimmed[8..])
     } else if lower.starts_with("socks5://") {
         (true, 1080u16, &trimmed[9..])
     } else if lower.starts_with("socks5h://") {
@@ -700,7 +785,7 @@ fn parse_custom_proxy_url(raw: &str) -> io::Result<ParsedProxyUrl> {
     } else {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "unsupported custom_proxy scheme (expected http:// or socks5://)",
+            "unsupported custom_proxy scheme (expected http://, https://, socks5://, or socks5h://)",
         ));
     };
 
@@ -1057,9 +1142,10 @@ fn handle_connect(
             mode: BypassMode::Auto,
             doh_enabled: true,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
         });
 
-    if !cfg.custom_proxy.is_empty() {
+    if !cfg.custom_proxy.is_empty() && should_use_custom_proxy(host, &cfg.proxy_scope) {
         let Ok(mut upstream) = connect_via_custom_proxy(&cfg.custom_proxy, host, port) else {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
             return;
@@ -1227,6 +1313,7 @@ fn handle_plain_http(
             mode: BypassMode::Auto,
             doh_enabled: true,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
         });
 
     let mut rewritten = String::with_capacity(hdr_str.len());
@@ -1246,7 +1333,8 @@ fn handle_plain_http(
     }
     rewritten.push_str("\r\n");
 
-    let mut upstream = if !cfg.custom_proxy.is_empty() {
+    let use_custom = !cfg.custom_proxy.is_empty() && should_use_custom_proxy(&host, &cfg.proxy_scope);
+    let mut upstream = if use_custom {
         match connect_via_custom_proxy(&cfg.custom_proxy, &host, port) {
             Ok(s) => s,
             Err(_) => {
@@ -1282,7 +1370,7 @@ fn handle_plain_http(
     let raw_req = rewritten.as_bytes();
     let split_http = cfg.enabled
         && cfg.mode != BypassMode::Off
-        && cfg.custom_proxy.is_empty()
+        && !use_custom
         && !is_local_host(&host);
     if split_http {
         if let Some(pos) = rewritten.to_ascii_lowercase().find("\r\nhost:") {
@@ -1490,6 +1578,7 @@ mod tests {
             mode: BypassMode::Auto,
             doh_enabled: false,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
         })
         .unwrap();
 
@@ -1570,6 +1659,7 @@ mod tests {
             mode: BypassMode::Auto,
             doh_enabled: true,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
         })
         .unwrap();
 
@@ -1675,6 +1765,7 @@ mod tests {
             mode: BypassMode::Auto,
             doh_enabled: true,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
         })
         .unwrap();
 
@@ -1736,6 +1827,7 @@ mod tests {
             mode: BypassMode::Auto,
             doh_enabled: false,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
         })
         .unwrap();
 
@@ -1760,6 +1852,7 @@ mod tests {
             mode: BypassMode::Auto,
             doh_enabled: true,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
         };
         {
             let mut sc = proxy.ctx.strategy_cache.write().unwrap();
@@ -1786,5 +1879,27 @@ mod tests {
         assert_eq!(resolved, vec![expected_ip]);
 
         proxy.shutdown();
+    }
+
+    #[test]
+    fn region_scope_socks5h_and_cdn_trace_parsing() {
+        assert!(should_use_custom_proxy("soundcloud.com", "soundcloud"));
+        assert!(should_use_custom_proxy("cf-hls-media.sndcdn.com", "soundcloud"));
+        assert!(should_use_custom_proxy("playback.media-streaming.soundcloud.cloud", "soundcloud"));
+        assert!(should_use_custom_proxy("lrclib.net", "soundcloud"));
+        assert!(should_use_custom_proxy("1.1.1.1", "soundcloud"));
+        assert!(!should_use_custom_proxy("api.music.yandex.net", "soundcloud"));
+        assert!(!should_use_custom_proxy("127.0.0.1", "all"));
+        assert!(should_use_custom_proxy("api.music.yandex.net", "all"));
+
+        let parsed = parse_custom_proxy_url("socks5h://user:pass@127.0.0.1:10808").unwrap();
+        assert!(parsed.is_socks5);
+        assert_eq!(parsed.host, "127.0.0.1");
+        assert_eq!(parsed.port, 10808);
+        assert_eq!(parsed.auth, Some(("user".to_string(), "pass".to_string())));
+
+        let trace = "fl=123f45\nh=1.1.1.1\nip=1.2.3.4\nts=1700000\nloc=DE\ntls=TLSv1.3\n";
+        assert_eq!(parse_cdn_trace_country(trace), Some("DE".to_string()));
+        assert_eq!(parse_cdn_trace_country("loc=invalid\n"), None);
     }
 }

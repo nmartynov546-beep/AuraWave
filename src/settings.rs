@@ -25,6 +25,8 @@ pub struct AppSettings {
     pub dpi_bypass_mode: String,
     pub doh_enabled: bool,
     pub custom_proxy: String,
+    pub proxy_scope: String,
+    pub borderless: bool,
 }
 
 impl Default for AppSettings {
@@ -50,6 +52,8 @@ impl Default for AppSettings {
             dpi_bypass_mode: "auto".to_string(),
             doh_enabled: true,
             custom_proxy: String::new(),
+            proxy_scope: "soundcloud".to_string(),
+            borderless: false,
         }
     }
 }
@@ -91,6 +95,7 @@ impl AppSettings {
                 }
                 parsed.dpi_bypass_mode = normalize_dpi_bypass_mode(&parsed.dpi_bypass_mode).to_string();
                 parsed.custom_proxy = parsed.custom_proxy.trim().to_string();
+                parsed.proxy_scope = normalize_proxy_scope(&parsed.proxy_scope).to_string();
                 return parsed;
             }
         }
@@ -114,6 +119,14 @@ pub fn normalize_dpi_bypass_mode(raw: &str) -> &'static str {
         "tcp_split" | "tcpsplit" => "tcp_split",
         "off" | "direct" => "off",
         _ => "auto",
+    }
+}
+
+pub fn normalize_proxy_scope(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("all") {
+        "all"
+    } else {
+        "soundcloud"
     }
 }
 
@@ -149,6 +162,7 @@ mod tests {
         assert_eq!(def.dpi_bypass_mode, "auto");
         assert!(def.doh_enabled);
         assert_eq!(def.custom_proxy, "");
+        assert_eq!(def.proxy_scope, "soundcloud");
     }
 
     #[test]
@@ -161,6 +175,10 @@ mod tests {
         assert_eq!(parsed.dpi_bypass_mode, "auto");
         assert!(parsed.doh_enabled);
         assert_eq!(parsed.custom_proxy, "");
+        assert_eq!(parsed.proxy_scope, "soundcloud");
+        assert_eq!(normalize_proxy_scope("ALL"), "all");
+        assert_eq!(normalize_proxy_scope("soundcloud"), "soundcloud");
+        assert_eq!(normalize_proxy_scope("other"), "soundcloud");
 
         assert_eq!(normalize_dpi_bypass_mode("AUTO"), "auto");
         assert_eq!(normalize_dpi_bypass_mode(" tls_split "), "tls_split");

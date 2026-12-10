@@ -93,6 +93,8 @@ pub struct ToolbarState {
     pub lyrics_open: bool,
     pub mini_mode: bool,
     pub always_on_top: bool,
+    pub borderless: bool,
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -126,6 +128,14 @@ pub enum ToolbarAction {
     TogglePin,
     #[serde(rename = "showSettingsMenu")]
     ShowSettingsMenu { x: f64, y: f64 },
+    #[serde(rename = "dragWindow")]
+    DragWindow,
+    #[serde(rename = "minimizeWindow")]
+    MinimizeWindow,
+    #[serde(rename = "maximizeWindow")]
+    MaximizeWindow,
+    #[serde(rename = "closeWindow")]
+    CloseWindow,
     #[serde(rename = "shortcut")]
     Shortcut { name: String },
 }
@@ -231,6 +241,14 @@ mod tests {
             parse_toolbar_action(r#"{"action":"toggleLyrics"}"#),
             Some(ToolbarAction::ToggleLyrics)
         );
+        assert_eq!(
+            parse_toolbar_action(r#"{"action":"dragWindow"}"#),
+            Some(ToolbarAction::DragWindow)
+        );
+        assert_eq!(
+            parse_toolbar_action(r#"{"action":"closeWindow"}"#),
+            Some(ToolbarAction::CloseWindow)
+        );
         assert!(parse_toolbar_action("not-json").is_none());
 
         let state = ToolbarState {
@@ -243,6 +261,8 @@ mod tests {
             lyrics_open: true,
             mini_mode: false,
             always_on_top: false,
+            borderless: false,
+            maximized: false,
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains("#a855f7"));

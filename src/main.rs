@@ -36,6 +36,8 @@ const ICON_SIZE: u32 = 64;
 #[derive(Debug, Clone)]
 pub enum UserEvent {
     Lyrics(String),
+    SettingsUpdated,
+    OpenRegionSettings,
     PipeMessage(String),
     Tray(TrayIconEvent),
     Menu(MenuEvent),
@@ -50,6 +52,7 @@ pub enum UserEvent {
     },
     LyricsState {
         open: bool,
+        page_open: bool,
     },
     Shortcut(String),
     Nav(String),
@@ -65,8 +68,10 @@ pub struct AppState {
     pub track_url: String,
     pub current_page_url: String,
     pub lyrics_open: bool,
+    pub lyrics_page_open: bool,
     pub mini_mode: bool,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub normal_bounds: Option<(i32, i32, u32, u32)>,
     pub normal_maximized: bool,
     pub fs_saved_bounds: Option<(i32, i32, u32, u32)>,
@@ -77,6 +82,7 @@ impl AppState {
     pub fn new(mut s: settings::AppSettings) -> Self {
         let theme = themes::get_theme(&s.theme_id);
         s.theme_id = theme.id.to_string();
+        let maximized = s.is_maximized;
         Self {
             settings: s,
             theme,
@@ -87,8 +93,10 @@ impl AppState {
             track_url: String::new(),
             current_page_url: "https://soundcloud.com/discover".to_string(),
             lyrics_open: false,
+            lyrics_page_open: false,
             mini_mode: false,
             fullscreen: false,
+            maximized,
             normal_bounds: None,
             normal_maximized: false,
             fs_saved_bounds: None,
@@ -107,6 +115,8 @@ impl AppState {
             lyrics_open: self.lyrics_open,
             mini_mode: self.mini_mode,
             always_on_top: self.settings.always_on_top,
+            borderless: self.settings.borderless,
+            maximized: self.maximized,
         }
     }
 
@@ -179,8 +189,11 @@ fn apply_dwm_theme(window: &Window, theme: &themes::ThemeDefinition) {
 
 fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
     let t = theme;
-    let theme_css = concat!(
-        ".sc-button-cta,.sc-button-primary,.sc-button-orange,.playButton{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:#fff!important;}",
+    let is_light = !t.dark_title_bar;
+    let acc_lum = (t.accent_color.r as u32 * 299 + t.accent_color.g as u32 * 587 + t.accent_color.b as u32 * 114) / 1000;
+    let acc_text = if acc_lum > 175 { "#06131a" } else { "#ffffff" };
+    let base_css = concat!(
+        ".sc-button-cta,.sc-button-primary,.sc-button-orange,.playButton{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;}",
         ".sc-button-cta:hover,.sc-button-primary:hover,.playButton:hover{filter:brightness(1.08);}",
         ".sc-button-selected.sc-button-like,.sc-button-selected.sc-button-repost,.sc-button-selected.sc-button-follow,.sc-button-selected{color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;}",
         ".sc-button-selected svg,.sc-button-selected svg path{fill:var(--sc-accent)!important;}",
@@ -195,22 +208,49 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
         ".playbackSoundBadge__actions .sc-button,.playbackSoundBadge__actions button{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;border-radius:4px!important;}",
         ".playbackSoundBadge__showQueue,.playControls .playbackSoundBadge__showQueue,.playbackSoundBadge__actions .playbackSoundBadge__showQueue,.playbackSoundBadge__queueCircle,.playControls__queue,.queueControl,button.playbackSoundBadge__showQueue,button[title*='Next up' i],button[aria-label*='Next up' i],button[title*='Queue' i],button[aria-label*='Queue' i],button[title*='Очередь' i],button[aria-label*='Очередь' i]{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;margin:0 2px!important;border:1px solid var(--sc-border)!important;border-radius:4px!important;background-color:transparent!important;color:var(--sc-text)!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;vertical-align:middle!important;cursor:pointer!important;line-height:1!important;}",
         ".playbackSoundBadge__showQueue:hover,.playControls .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__actions .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__queueCircle:hover,.playControls__queue:hover,.queueControl:hover,button.playbackSoundBadge__showQueue:hover,button[title*='Next up' i]:hover,button[aria-label*='Next up' i]:hover,button[title*='Queue' i]:hover,button[aria-label*='Queue' i]:hover,button[title*='Очередь' i]:hover,button[aria-label*='Очередь' i]:hover{background-color:var(--sc-hover)!important;border-color:var(--sc-accent)!important;}",
-        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue,.playbackSoundBadge__showQueue.m-active,.playbackSoundBadge__showQueue.sc-button-selected,.playControls__queue.m-active,.queueControl.m-active{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:#fff!important;}",
+        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue,.playbackSoundBadge__showQueue.m-active,.playbackSoundBadge__showQueue.sc-button-selected,.playControls__queue.m-active,.queueControl.m-active{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;}",
         ".playbackSoundBadge__showQueue svg,.playControls .playbackSoundBadge__showQueue svg,.playbackSoundBadge__actions .playbackSoundBadge__showQueue svg,.playbackSoundBadge__queueCircle svg,.playControls__queue svg,.queueControl svg,button.playbackSoundBadge__showQueue svg,button[title*='Next up' i] svg,button[aria-label*='Next up' i] svg,button[title*='Queue' i] svg,button[aria-label*='Queue' i] svg,button[title*='Очередь' i] svg,button[aria-label*='Очередь' i] svg{width:16px!important;height:16px!important;max-width:16px!important;max-height:16px!important;display:block!important;margin:auto!important;fill:currentColor!important;}",
-        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue svg path,.playbackSoundBadge__showQueue.m-active svg path,.playbackSoundBadge__showQueue.sc-button-selected svg path,.playControls__queue.m-active svg path,.queueControl.m-active svg path{fill:#fff!important;}"
+        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue svg path,.playbackSoundBadge__showQueue.m-active svg path,.playbackSoundBadge__showQueue.sc-button-selected svg path,.playControls__queue.m-active svg path,.queueControl.m-active svg path{fill:var(--sc-accent-text,#fff)!important;}"
     );
+    let page_css = if t.id != "original" {
+        concat!(
+            "html,body{--special-color:var(--sc-accent);--special-rgb:var(--sc-accent-rgb);--font-special-color:var(--sc-accent);--primary-color:var(--sc-accent);--secondary-color:var(--sc-surface-2);--surface-color:var(--sc-surface);--background-surface-color:var(--sc-bg);--background-highlight-color:var(--sc-surface-2);--background-base-color:var(--sc-bg);--background-surface:var(--sc-surface);--surface-primary:var(--sc-surface);--surface-secondary:var(--sc-surface-2);--border-primary:var(--sc-border);--border-secondary:var(--sc-border);--font-primary-color:var(--sc-text);--font-secondary-color:var(--sc-muted);--link-color:var(--sc-accent);--font-link-color:var(--sc-accent);--button-special-background-color:var(--sc-accent);--button-special-font-color:var(--sc-accent-text);--button-special-border-color:var(--sc-accent);--button-primary-background-color:var(--sc-accent);--button-primary-font-color:var(--sc-accent-text);--button-primary-border-color:var(--sc-accent);--button-secondary-background-color:var(--sc-surface-2);--button-secondary-font-color:var(--sc-text);--button-secondary-border-color:var(--sc-border);--checkbox-checked-background-color:var(--sc-accent);--checkbox-checked-border-color:var(--sc-accent);--toggle-on-body-background-color:var(--sc-accent);}",
+            "::-webkit-scrollbar{width:10px;height:10px;}::-webkit-scrollbar-track{background:var(--sc-bg);}::-webkit-scrollbar-thumb{background:var(--sc-hover);border-radius:5px;border:2px solid var(--sc-bg);}::-webkit-scrollbar-thumb:hover{background:var(--sc-accent);}",
+            "body,#app,#content,.l-container,.l-content,.l-main,.l-fluid-fixed,.l-sidebar-right,.stream__list,.searchList__item,.userMain__content{background-color:var(--sc-bg)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
+            ".header,.header__inner,.soundList__item,.sound__body,.sidebarModule,.whoToFollowModule,.mixedSelectionModule,.recentlyPlayedModule,.playableTile,.audibleTile,.tileGallery__sliderPanel,.trackItem,.compactTrackListItem,.modal__modal,.dropdownContent,.commentForm__wrapper,.listenEngagement,.queue,.queue__panel,.queueItemView,.playControls,.playControls__inner{background-color:var(--sc-surface)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
+            ".g-tabs,.g-tabs-link,.sc-border-light,.sc-border-light-top,.sc-border-light-bottom,.sc-border-light-left,.sc-border-light-right{border-color:var(--sc-border)!important;}",
+            "input,textarea,.headerSearch__input{background-color:var(--sc-surface-2)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
+            "input::placeholder,textarea::placeholder{color:var(--sc-muted)!important;}",
+            ".trackItem:hover,.compactTrackListItem:hover,.dropdownContent a:hover,.dropdownContent button:hover,.queueItemView:hover{background-color:var(--sc-surface-2)!important;}",
+            "h1,h2,h3,h4,.sc-text,.sc-link-primary,.sc-link-dark,.soundTitle__title,.trackItem__trackTitle,.compactTrackListItem__trackTitle,.playableTile__mainHeading,.header__navMenu>li>a{color:var(--sc-text)!important;}",
+            ".sc-text-light,.sc-text-secondary,.sc-link-light,.sc-link-secondary,.soundTitle__username,.soundTitle__uploadTime,.trackItem__username,.compactTrackListItem__userName,.playableTile__usernameHeading,.sc-ministats{color:var(--sc-muted)!important;}",
+            "a:hover,.sc-link-primary:hover,.sc-link-dark:hover,.soundTitle__title:hover,.playbackSoundBadge__titleLink:hover,.header__navMenu>li>a.selected{color:var(--sc-accent)!important;}"
+        )
+    } else {
+        ""
+    };
+    let theme_css = format!("{}{}", base_css, page_css);
     format!(
         r#"(function(){{
 if(window.top!==window)return;
 const apply=()=>{{
   const r=document.documentElement;
   if(r){{
+    r.dataset.scTheme={:?};
+    r.dataset.scDark={:?};
+    r.style.colorScheme={:?};
     r.style.setProperty('--sc-toolbar','rgb({},{},{})');
     r.style.setProperty('--sc-bg','rgb({},{},{})');
+    r.style.setProperty('--sc-bg-rgb','{},{},{}');
+    r.style.setProperty('--sc-surface','rgb({},{},{})');
+    r.style.setProperty('--sc-surface-2','rgb({},{},{})');
     r.style.setProperty('--sc-border','rgb({},{},{})');
     r.style.setProperty('--sc-text','rgb({},{},{})');
+    r.style.setProperty('--sc-text-rgb','{},{},{}');
     r.style.setProperty('--sc-muted','rgb({},{},{})');
     r.style.setProperty('--sc-accent','rgb({},{},{})');
+    r.style.setProperty('--sc-accent-rgb','{},{},{}');
+    r.style.setProperty('--sc-accent-text',{:?});
     r.style.setProperty('--sc-hover','rgb({},{},{})');
     r.style.setProperty('--sc-down','rgb({},{},{})');
   }}
@@ -220,30 +260,23 @@ const apply=()=>{{
 }};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',apply);else apply();
 }})();"#,
-        t.toolbar_bg.r,
-        t.toolbar_bg.g,
-        t.toolbar_bg.b,
-        t.body_bg.r,
-        t.body_bg.g,
-        t.body_bg.b,
-        t.border_color.r,
-        t.border_color.g,
-        t.border_color.b,
-        t.text_primary.r,
-        t.text_primary.g,
-        t.text_primary.b,
-        t.text_muted.r,
-        t.text_muted.g,
-        t.text_muted.b,
-        t.accent_color.r,
-        t.accent_color.g,
-        t.accent_color.b,
-        t.button_hover.r,
-        t.button_hover.g,
-        t.button_hover.b,
-        t.button_down.r,
-        t.button_down.g,
-        t.button_down.b,
+        t.id,
+        if is_light { "0" } else { "1" },
+        if is_light { "light" } else { "dark" },
+        t.toolbar_bg.r, t.toolbar_bg.g, t.toolbar_bg.b,
+        t.body_bg.r, t.body_bg.g, t.body_bg.b,
+        t.body_bg.r, t.body_bg.g, t.body_bg.b,
+        t.toolbar_bg.r, t.toolbar_bg.g, t.toolbar_bg.b,
+        t.button_hover.r, t.button_hover.g, t.button_hover.b,
+        t.border_color.r, t.border_color.g, t.border_color.b,
+        t.text_primary.r, t.text_primary.g, t.text_primary.b,
+        t.text_primary.r, t.text_primary.g, t.text_primary.b,
+        t.text_muted.r, t.text_muted.g, t.text_muted.b,
+        t.accent_color.r, t.accent_color.g, t.accent_color.b,
+        t.accent_color.r, t.accent_color.g, t.accent_color.b,
+        acc_text,
+        t.button_hover.r, t.button_hover.g, t.button_hover.b,
+        t.button_down.r, t.button_down.g, t.button_down.b,
         theme_css
     )
 }
@@ -280,9 +313,28 @@ const prioritize=(node,depth)=>{{
 }};
 const origFetch=window.fetch;
 if(typeof origFetch==='function'){{
+  window.__scLastGeoblockId=window.__scLastGeoblockId||'';
+  const inspectGeoblock=(node,depth)=>{{
+    if(!node||typeof node!=='object'||depth>4)return;
+    if(Array.isArray(node)){{for(let i=0;i<node.length;i++)inspectGeoblock(node[i],depth+1);return;}}
+    if(node.kind==='track'&&typeof node.title==='string'){{
+      const blocked=(node.policy==='BLOCK')||(node.monetization_model==='BLACKBOX'&&(!node.media||!Array.isArray(node.media.transcodings)||node.media.transcodings.length===0));
+      if(blocked){{
+        const tid=String(node.id||node.permalink_url||node.title);
+        if(tid!==window.__scLastGeoblockId){{
+          window.__scLastGeoblockId=tid;
+          try{{
+            window.dispatchEvent(new CustomEvent('aurawave-geoblock',{{detail:{{title:node.title||'',artist:(node.user&&node.user.username)||''}}}}));
+          }}catch(_e){{}}
+        }}
+      }}
+    }}
+    for(const k of Object.keys(node)){{
+      if(k!=='media'&&typeof node[k]==='object')inspectGeoblock(node[k],depth+1);
+    }}
+  }};
   window.fetch=async function(...args){{
     const resp=await origFetch.apply(this,args);
-    if(!window.__scHqAudio)return resp;
     try{{
       const url=typeof args[0]==='string'?args[0]:(args[0]&&args[0].url)||'';
       if(!url.includes('api-v2.soundcloud.com/'))return resp;
@@ -290,6 +342,8 @@ if(typeof origFetch==='function'){{
       if(!ct.includes('application/json'))return resp;
       const clone=resp.clone();
       const data=await clone.json();
+      inspectGeoblock(data,0);
+      if(!window.__scHqAudio)return resp;
       prioritize(data,0);
       return new Response(JSON.stringify(data),{{status:resp.status,statusText:resp.statusText,headers:resp.headers}});
     }}catch(_e){{
@@ -438,6 +492,7 @@ struct SettingsMenuEntries {
     toolbar_id: MenuId,
     mini_id: MenuId,
     fullscreen_id: MenuId,
+    borderless_id: MenuId,
     theme_ids: Vec<(MenuId, &'static str)>,
     pin_id: MenuId,
     clean_id: MenuId,
@@ -449,6 +504,9 @@ struct SettingsMenuEntries {
     dpi_enabled_id: MenuId,
     doh_enabled_id: MenuId,
     dpi_mode_ids: Vec<(MenuId, &'static str)>,
+    scope_sc_id: MenuId,
+    scope_all_id: MenuId,
+    open_region_proxy_id: MenuId,
     zoom_in_id: MenuId,
     zoom_out_id: MenuId,
     zoom_reset_id: MenuId,
@@ -463,6 +521,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
     let tb_item = CheckMenuItem::new("Show Toolbar (Ctrl+H)", true, st.settings.show_toolbar, None);
     let mini_item = CheckMenuItem::new("Mini-Player (Ctrl+M)", true, st.mini_mode, None);
     let fs_item = CheckMenuItem::new("Fullscreen (F11)", true, st.fullscreen, None);
+    let bl_item = CheckMenuItem::new("Borderless Window (No Titlebar)", true, st.settings.borderless, None);
 
     let theme_sub = Submenu::new("Theme", true);
     let mut theme_ids = Vec::new();
@@ -529,6 +588,15 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         dpi_mode_ids.push((item.id().clone(), mode_key));
         let _ = network_sub.append(&item);
     }
+    let is_all_scope = settings::normalize_proxy_scope(&st.settings.proxy_scope) == "all";
+    let scope_sc_item = CheckMenuItem::new("Region Proxy Scope: SoundCloud Only", true, !is_all_scope, None);
+    let scope_all_item = CheckMenuItem::new("Region Proxy Scope: All Traffic", true, is_all_scope, None);
+    let open_region_item = MenuItem::new("Open Region Proxy Settings...", true, None);
+    let _ = network_sub.append(&PredefinedMenuItem::separator());
+    let _ = network_sub.append(&scope_sc_item);
+    let _ = network_sub.append(&scope_all_item);
+    let _ = network_sub.append(&PredefinedMenuItem::separator());
+    let _ = network_sub.append(&open_region_item);
 
     let zoom_in_item = MenuItem::new("Zoom In (Ctrl++)", true, None);
     let zoom_out_item = MenuItem::new("Zoom Out (Ctrl+-)", true, None);
@@ -541,6 +609,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
     let _ = menu.append(&tb_item);
     let _ = menu.append(&mini_item);
     let _ = menu.append(&fs_item);
+    let _ = menu.append(&bl_item);
     let _ = menu.append(&theme_sub);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&pin_item);
@@ -563,6 +632,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         toolbar_id: tb_item.id().clone(),
         mini_id: mini_item.id().clone(),
         fullscreen_id: fs_item.id().clone(),
+        borderless_id: bl_item.id().clone(),
         theme_ids,
         pin_id: pin_item.id().clone(),
         clean_id: clean_item.id().clone(),
@@ -574,6 +644,9 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         dpi_enabled_id: dpi_enabled_item.id().clone(),
         doh_enabled_id: doh_enabled_item.id().clone(),
         dpi_mode_ids,
+        scope_sc_id: scope_sc_item.id().clone(),
+        scope_all_id: scope_all_item.id().clone(),
+        open_region_proxy_id: open_region_item.id().clone(),
         zoom_in_id: zoom_in_item.id().clone(),
         zoom_out_id: zoom_out_item.id().clone(),
         zoom_reset_id: zoom_reset_item.id().clone(),
@@ -600,7 +673,7 @@ fn update_layout(
 ) {
     let size = window.inner_size();
     let scale = window.scale_factor();
-    let toolbar_visible = st.settings.show_toolbar && !st.mini_mode && !st.fullscreen;
+    let toolbar_visible = st.settings.show_toolbar && !st.mini_mode && !st.fullscreen && !st.lyrics_page_open;
     let bounds = toolbar::compute_webview_bounds(size.width, size.height, scale, toolbar_visible);
 
     let _ = toolbar_webview.set_bounds(bounds.toolbar);
@@ -693,6 +766,7 @@ fn handle_fullscreen_toggle(
     } else {
         st.fullscreen = false;
         window.set_fullscreen(None);
+        window.set_decorations(!st.settings.borderless);
         if let Some((x, y, w, h)) = st.fs_saved_bounds {
             window.set_outer_position(PhysicalPosition::new(x, y));
             window.set_inner_size(PhysicalSize::new(w, h));
@@ -733,11 +807,17 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
             page_url: String,
         },
         #[serde(rename = "lyricsState")]
-        LyricsState { open: bool },
+        LyricsState {
+            open: bool,
+            #[serde(default, rename = "pageOpen")]
+            page_open: bool,
+        },
         #[serde(rename = "shortcut")]
         Shortcut { name: String },
         #[serde(rename = "nav")]
         Nav { action: String },
+        #[serde(rename = "openRegionSettings")]
+        OpenRegionSettings,
     }
 
     if let Ok(m) = serde_json::from_str::<Msg>(body) {
@@ -755,9 +835,10 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
                 track_url,
                 page_url,
             }),
-            Msg::LyricsState { open } => Some(UserEvent::LyricsState { open }),
+            Msg::LyricsState { open, page_open } => Some(UserEvent::LyricsState { open, page_open }),
             Msg::Shortcut { name } => Some(UserEvent::Shortcut(name)),
             Msg::Nav { action } => Some(UserEvent::Nav(action)),
+            Msg::OpenRegionSettings => Some(UserEvent::OpenRegionSettings),
         }
     } else {
         None
@@ -881,6 +962,7 @@ fn main() {
             st.settings.window_height as f64,
         ))
         .with_min_inner_size(LogicalSize::new(420.0, 140.0))
+        .with_decorations(!st.settings.borderless)
         .with_always_on_top(st.settings.always_on_top)
         .with_theme(Some(if st.theme.dark_title_bar {
             TaoTheme::Dark
@@ -905,7 +987,7 @@ fn main() {
 
     let win_size = window.inner_size();
     let scale = window.scale_factor();
-    let toolbar_visible = st.settings.show_toolbar && !st.mini_mode && !st.fullscreen;
+    let toolbar_visible = st.settings.show_toolbar && !st.mini_mode && !st.fullscreen && !st.lyrics_page_open;
     let bounds = toolbar::compute_webview_bounds(win_size.width, win_size.height, scale, toolbar_visible);
 
     let mut web_context = WebContext::new(Some(settings::AppSettings::webview_data_folder()));
@@ -953,11 +1035,20 @@ fn main() {
         .with_initialization_script(toolbar::DESKTOP_BRIDGE_JS)
         .with_initialization_script(lyrics::OVERLAY_JS)
         .with_ipc_handler(move |req| {
-            let body = req.body();
-            if let Some(resp) = lyrics::handle_request(body) {
-                let _ = p_lyrics.send_event(UserEvent::Lyrics(resp));
-            } else if let Some(ev) = parse_content_ipc(body) {
+            let body = req.body().to_string();
+            if let Some(ev) = parse_content_ipc(&body) {
                 let _ = p_content.send_event(ev);
+            } else {
+                let p_bg = p_lyrics.clone();
+                std::thread::spawn(move || {
+                    let is_save = body.contains("\"saveSettings\"");
+                    if let Some(resp) = lyrics::handle_request(&body) {
+                        if is_save {
+                            let _ = p_bg.send_event(UserEvent::SettingsUpdated);
+                        }
+                        let _ = p_bg.send_event(UserEvent::Lyrics(resp));
+                    }
+                });
             }
         });
     if let Some(bp) = &bypass_proxy {
@@ -993,7 +1084,9 @@ fn main() {
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    st.maximized = window.is_maximized();
                     update_layout(&window, &toolbar_wv, &content_wv, &st);
+                    sync_toolbar_state(&toolbar_wv, &st);
                 }
                 WindowEvent::Moved(_) => {
                     save_window_geometry(&window, &st);
@@ -1071,13 +1164,36 @@ fn main() {
                     }
                     sync_toolbar_state(&toolbar_wv, &st);
                 }
-                UserEvent::LyricsState { open } => {
+                UserEvent::LyricsState { open, page_open } => {
+                    let page_changed = st.lyrics_page_open != page_open;
                     st.lyrics_open = open;
+                    st.lyrics_page_open = page_open;
+                    if page_changed {
+                        if page_open {
+                            show_and_focus(&window);
+                        }
+                        update_layout(&window, &toolbar_wv, &content_wv, &st);
+                    }
                     sync_toolbar_state(&toolbar_wv, &st);
                 }
                 UserEvent::Lyrics(payload) => {
                     let script = format!("window.__scLyricsReply&&window.__scLyricsReply({});", payload);
                     let _ = content_wv.evaluate_script(&script);
+                }
+                UserEvent::SettingsUpdated => {
+                    let loaded = settings::AppSettings::load();
+                    st.settings.lyrics_provider = loaded.lyrics_provider;
+                    st.settings.yandex_music_token = loaded.yandex_music_token;
+                    st.settings.prefer_hq_audio = loaded.prefer_hq_audio;
+                    st.settings.custom_proxy = loaded.custom_proxy;
+                    st.settings.proxy_scope = loaded.proxy_scope;
+                    if let Some(bp) = &bypass_proxy {
+                        bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                    }
+                }
+                UserEvent::OpenRegionSettings => {
+                    show_and_focus(&window);
+                    let _ = content_wv.evaluate_script("window.__scOpenRegionSettings&&window.__scOpenRegionSettings();");
                 }
                 UserEvent::Shortcut(name) => {
                     handle_shortcut(
@@ -1189,6 +1305,14 @@ fn main() {
                             handle_mini_toggle(&window, &toolbar_wv, &content_wv, &mut st);
                         } else if ev.id == se.fullscreen_id {
                             handle_fullscreen_toggle(&window, &toolbar_wv, &content_wv, &mut st);
+                        } else if ev.id == se.borderless_id {
+                            st.settings.borderless = !st.settings.borderless;
+                            st.settings.save();
+                            if !st.fullscreen {
+                                window.set_decorations(!st.settings.borderless);
+                            }
+                            update_layout(&window, &toolbar_wv, &content_wv, &st);
+                            sync_toolbar_state(&toolbar_wv, &st);
                         } else if ev.id == se.pin_id {
                             st.settings.always_on_top = !st.settings.always_on_top;
                             window.set_always_on_top(st.settings.always_on_top);
@@ -1240,6 +1364,20 @@ fn main() {
                             if let Some(bp) = &bypass_proxy {
                                 bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
                             }
+                        } else if ev.id == se.scope_sc_id {
+                            st.settings.proxy_scope = "soundcloud".to_string();
+                            st.settings.save();
+                            if let Some(bp) = &bypass_proxy {
+                                bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                            }
+                        } else if ev.id == se.scope_all_id {
+                            st.settings.proxy_scope = "all".to_string();
+                            st.settings.save();
+                            if let Some(bp) = &bypass_proxy {
+                                bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                            }
+                        } else if ev.id == se.open_region_proxy_id {
+                            let _ = content_wv.evaluate_script("window.__scOpenRegionSettings&&window.__scOpenRegionSettings();");
                         } else if ev.id == se.zoom_in_id {
                             adjust_zoom(&content_wv, &mut st, 0.1);
                         } else if ev.id == se.zoom_out_id {
@@ -1358,6 +1496,30 @@ fn main() {
                         }
                         active_settings_entries = Some(entries);
                     }
+                    toolbar::ToolbarAction::DragWindow => {
+                        let _ = window.drag_window();
+                    }
+                    toolbar::ToolbarAction::MinimizeWindow => {
+                        window.set_minimized(true);
+                    }
+                    toolbar::ToolbarAction::MaximizeWindow => {
+                        let next = !window.is_maximized();
+                        window.set_maximized(next);
+                        st.maximized = next;
+                        sync_toolbar_state(&toolbar_wv, &st);
+                    }
+                    toolbar::ToolbarAction::CloseWindow => {
+                        save_window_geometry(&window, &st);
+                        if st.settings.close_to_tray {
+                            window.set_visible(false);
+                        } else {
+                            pipe_stop.store(true, Ordering::Relaxed);
+                            if let Some(bp) = &bypass_proxy {
+                                bp.shutdown();
+                            }
+                            *control_flow = ControlFlow::Exit;
+                        }
+                    }
                     toolbar::ToolbarAction::Shortcut { name } => {
                         handle_shortcut(
                             &name,
@@ -1410,8 +1572,20 @@ mod tests {
 
         let l_msg = r#"{"type":"lyricsState","open":true}"#;
         match parse_content_ipc(l_msg) {
-            Some(UserEvent::LyricsState { open }) => assert!(open),
+            Some(UserEvent::LyricsState { open, page_open }) => {
+                assert!(open);
+                assert!(!page_open);
+            }
             _ => panic!("Expected LyricsState"),
+        }
+
+        let lp_msg = r#"{"type":"lyricsState","open":true,"pageOpen":true}"#;
+        match parse_content_ipc(lp_msg) {
+            Some(UserEvent::LyricsState { open, page_open }) => {
+                assert!(open);
+                assert!(page_open);
+            }
+            _ => panic!("Expected LyricsState with pageOpen"),
         }
 
         let s_msg = r#"{"type":"shortcut","name":"toggle_toolbar"}"#;

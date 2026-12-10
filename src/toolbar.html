@@ -44,6 +44,10 @@ button.tbtn.dis{color:var(--tb-muted);opacity:.45;cursor:default}
 button.tbtn.dis:hover,button.tbtn.dis:active{background:transparent}
 button.tbtn.act{color:var(--tb-accent)}
 button.icon{width:28px;padding:0;font-size:13px}
+.tb-win{display:none!important}
+body.borderless .tb-win{display:inline-flex!important}
+body.borderless #tb-win-sep.tb-win{display:block!important}
+button.tb-close:hover{background:#e81123;color:#fff}
 #tb-track{
   flex:1;min-width:0;padding:0 10px;
   color:var(--tb-muted);
@@ -80,18 +84,22 @@ button.icon{width:28px;padding:0;font-size:13px}
     <button id="tb-play" class="tbtn icon" title="Play / Pause">&#x25B6;</button>
     <button id="tb-next" class="tbtn icon" title="Next">&#x25B6;|</button>
     <div class="sep"></div>
-    <button id="tb-lyrics" class="tbtn" title="Lyrics (Ctrl+Y) — Right-click: Lyrics Page">Lyrics</button>
+    <button id="tb-lyrics" class="tbtn" title="Lyrics Page (Right-click: Mini Panel)">Lyrics</button>
     <button id="tb-theme" class="tbtn" title="Theme">Theme</button>
     <button id="tb-mini" class="tbtn" title="Mini-Player (Ctrl+M)">Mini</button>
     <button id="tb-pin" class="tbtn" title="Always on Top">Pin</button>
     <button id="tb-settings" class="tbtn icon" title="Settings">&#x2699;</button>
+    <div id="tb-win-sep" class="sep tb-win"></div>
+    <button id="tb-win-min" class="tbtn icon tb-win" title="Minimize">&#x2014;</button>
+    <button id="tb-win-max" class="tbtn icon tb-win" title="Maximize / Restore">&#x25A1;</button>
+    <button id="tb-win-close" class="tbtn icon tb-win tb-close" title="Close">&#x2715;</button>
   </div>
 </div>
 <script>
 (function(){
   const post = o => window.ipc && window.ipc.postMessage(JSON.stringify(o));
   const $ = id => document.getElementById(id);
-  let copiedTimer = 0, lastLabel = 'SoundCloud';
+  let copiedTimer = 0, lastLabel = 'SoundCloud', suppressCopyClick = false;
 
   $('tb-back').onclick = () => { if (!$('tb-back').classList.contains('dis')) post({ action: 'back' }); };
   $('tb-fwd').onclick = () => { if (!$('tb-fwd').classList.contains('dis')) post({ action: 'forward' }); };
@@ -102,6 +110,7 @@ button.icon{width:28px;padding:0;font-size:13px}
   $('tb-upload').onclick = () => post({ action: 'navigate', url: 'https://soundcloud.com/upload' });
 
   $('tb-track').onclick = () => {
+    if (suppressCopyClick) { suppressCopyClick = false; return; }
     post({ action: 'copyTrackUrl' });
     const el = $('tb-track');
     el.textContent = 'Copied!';
@@ -117,10 +126,10 @@ button.icon{width:28px;padding:0;font-size:13px}
   $('tb-play').onclick = () => post({ action: 'playPause' });
   $('tb-next').onclick = () => post({ action: 'next' });
 
-  $('tb-lyrics').onclick = () => post({ action: 'toggleLyrics' });
+  $('tb-lyrics').onclick = () => post({ action: 'openLyricsPage' });
   $('tb-lyrics').addEventListener('contextmenu', e => {
     e.preventDefault();
-    post({ action: 'openLyricsPage' });
+    post({ action: 'toggleLyrics' });
   });
 
   $('tb-theme').onclick = () => {
@@ -133,6 +142,31 @@ button.icon{width:28px;padding:0;font-size:13px}
     const r = $('tb-settings').getBoundingClientRect();
     post({ action: 'showSettingsMenu', x: r.right, y: r.bottom });
   };
+  $('tb-win-min').onclick = () => post({ action: 'minimizeWindow' });
+  $('tb-win-max').onclick = () => post({ action: 'maximizeWindow' });
+  $('tb-win-close').onclick = () => post({ action: 'closeWindow' });
+
+  let dragStart = null;
+  $('tb').addEventListener('mousedown', e => {
+    if (e.button !== 0 || !document.body.classList.contains('borderless')) return;
+    if (e.target && e.target.closest('button')) return;
+    dragStart = { x: e.screenX, y: e.screenY };
+  });
+  window.addEventListener('mousemove', e => {
+    if (!dragStart) return;
+    if (Math.abs(e.screenX - dragStart.x) > 4 || Math.abs(e.screenY - dragStart.y) > 4) {
+      dragStart = null;
+      suppressCopyClick = true;
+      post({ action: 'dragWindow' });
+    }
+  });
+  window.addEventListener('mouseup', () => { dragStart = null; });
+  $('tb').addEventListener('dblclick', e => {
+    if (!document.body.classList.contains('borderless')) return;
+    if (e.target && e.target.closest('button')) return;
+    suppressCopyClick = true;
+    post({ action: 'maximizeWindow' });
+  });
 
   window.addEventListener('keydown', e => {
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey;
@@ -172,6 +206,8 @@ button.icon{width:28px;padding:0;font-size:13px}
     $('tb-lyrics').classList.toggle('act', !!st.lyrics_open);
     $('tb-mini').classList.toggle('act', !!st.mini_mode);
     $('tb-pin').classList.toggle('act', !!st.always_on_top);
+    document.body.classList.toggle('borderless', !!st.borderless);
+    $('tb-win-max').textContent = st.maximized ? '\u2750' : '\u25A1';
 
     lastLabel = st.track_label || 'SoundCloud';
     const tr = $('tb-track');
