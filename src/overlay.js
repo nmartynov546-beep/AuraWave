@@ -10,17 +10,83 @@
     if (Number.isFinite(savedOff)) syncOffset = Math.max(-5, Math.min(5, Math.round(savedOff * 10) / 10));
   } catch (_e) {}
   let milestone50 = false, milestone85 = false, lastPopPlaying = null, observedTimeEl = null, timeObserver = null;
-  let lastReportedPos = 0, justSeeked = false, lastPopLineIdx = -1, lastPopAt = 0, lastVibeSection = -1, vibeMode = 0;
+  let lastReportedPos = 0, justSeeked = false, lastPopLineIdx = -1, lastPopAt = 0, lastVibeSection = -1, vibeMode = 0, hasWordSync = false;
   let uiPlaying = null, uiClock = '', uiTimecode = '', uiTimeCur = '', uiTimeRem = '', uiRingPct = -1, uiIslBadge = '', uiLivePill = '', uiProgW = '', uiVibeCount = '';
   const trackedAudio = new Set();
+  let msState = null;
+
+  function registerAudio(el) {
+    if (!el || trackedAudio.has(el)) return;
+    try {
+      trackedAudio.add(el);
+      if (!el.__awSeekHooked && typeof el.addEventListener === 'function') {
+        el.__awSeekHooked = true;
+        el.addEventListener('seeked', () => {
+          if (Number.isFinite(el.currentTime)) {
+            basePos = el.currentTime;
+            baseTs = performance.now();
+            lastReportedPos = el.currentTime;
+            justSeeked = true;
+          }
+        }, true);
+      }
+    } catch (_e) {}
+  }
+
   if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && !HTMLMediaElement.prototype.__awPlayHooked) {
     HTMLMediaElement.prototype.__awPlayHooked = true;
     const origMediaPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
-      try { trackedAudio.add(this); } catch (_e) {}
+      registerAudio(this);
       return origMediaPlay.apply(this, arguments);
     };
   }
+  if (typeof document !== 'undefined' && document.createElement && !document.__awCreateElHooked) {
+    document.__awCreateElHooked = true;
+    const origCreateEl = document.createElement.bind(document);
+    document.createElement = function (tag) {
+      const el = origCreateEl.apply(document, arguments);
+      try {
+        const tn = String(tag || '').toLowerCase();
+        if (tn === 'audio' || tn === 'video') registerAudio(el);
+      } catch (_e) {}
+      return el;
+    };
+  }
+  if (typeof window.Audio === 'function' && !window.Audio.__awAudioHooked) {
+    const OrigAudio = window.Audio;
+    const WrappedAudio = function () {
+      const inst = new OrigAudio(...arguments);
+      registerAudio(inst);
+      return inst;
+    };
+    WrappedAudio.prototype = OrigAudio.prototype;
+    WrappedAudio.__awAudioHooked = true;
+    try { window.Audio = WrappedAudio; } catch (_e) {}
+  }
+  try {
+    if (navigator.mediaSession && typeof navigator.mediaSession.setPositionState === 'function' && !navigator.mediaSession.__awPosHooked) {
+      navigator.mediaSession.__awPosHooked = true;
+      const origSetPos = navigator.mediaSession.setPositionState.bind(navigator.mediaSession);
+      navigator.mediaSession.setPositionState = function (st) {
+        try {
+          if (st && typeof st.position === 'number' && Number.isFinite(st.position)) {
+            const now = performance.now();
+            const dur = (typeof st.duration === 'number' && Number.isFinite(st.duration)) ? st.duration : 0;
+            const rate = (typeof st.playbackRate === 'number' && Number.isFinite(st.playbackRate) && st.playbackRate > 0) ? st.playbackRate : 1;
+            msState = { pos: st.position, dur, rate, ts: now };
+            if (Math.abs(st.position - lastReportedPos) > 0.6) {
+              justSeeked = true;
+              basePos = st.position;
+              baseTs = now;
+              lastReportedPos = st.position;
+            }
+          }
+        } catch (_e) {}
+        return origSetPos(st);
+      };
+    }
+  } catch (_e) {}
 
   const waveSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true" style="flex-shrink:0"><defs><linearGradient id="awg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#A855F7"/><stop offset="55%" stop-color="#EC4899"/><stop offset="100%" stop-color="#22D3EE"/></linearGradient></defs><rect x="2" y="9" width="3" height="7" rx="1.5" fill="url(#awg)"/><rect x="7" y="5" width="3" height="14" rx="1.5" fill="url(#awg)"/><path d="M12 19V9a6 6 0 0 1 10-4.4c-2.6-.2-4.7 1.4-5 4.1V19a1.5 1.5 0 0 1-3 0h-2z" fill="url(#awg)"/><rect x="19" y="12" width="3" height="7" rx="1.5" fill="url(#awg)"/></svg>';
   const prevSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>';
@@ -55,10 +121,10 @@
   .scl-l{font-size:21px;font-weight:700;line-height:1.35;margin:10px 0;color:var(--sc-text,#F0F0F7);opacity:.35;transition:all .32s ease;cursor:pointer;transform-origin:left}
   .scl-l.past{opacity:.2}
   .scl-l.cur{opacity:1;color:var(--sc-text,#F0F0F7);transform:scale(1.04)}
-  .scl-w{display:inline-block;position:relative;will-change:transform,opacity;transition:color .14s ease,opacity .14s ease,transform .18s cubic-bezier(.22,1,.36,1),text-shadow .18s ease}
-  .scl-l.cur .scl-w{opacity:.42}
-  .scl-l.cur .scl-w.done{color:var(--sc-accent,#A855F7);opacity:.88}
-  .scl-l.cur .scl-w.now{color:var(--sc-accent,#A855F7);opacity:1;transform:translateY(-1px) scale(1.06);text-shadow:0 0 14px rgba(var(--sc-accent-rgb,168,85,247),.52)}
+  .scl-w{display:inline-block;position:relative;will-change:transform,opacity,background-position;transition:color .14s ease,opacity .14s ease,transform .16s cubic-bezier(.22,1,.36,1),filter .16s ease}
+  .scl-l.cur .scl-w{opacity:.44}
+  .scl-l.cur .scl-w.done{color:var(--sc-accent,#A855F7);opacity:.92}
+  .scl-l.cur .scl-w.now{opacity:1;color:var(--sc-accent,#A855F7);background-image:linear-gradient(90deg,var(--sc-accent,#A855F7) calc(var(--wp,0%) - 14%),#fff var(--wp,0%),rgba(240,240,247,.42) calc(var(--wp,0%) + 16%));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;transform:translate3d(0,-1.5px,0) scale(1.045);filter:drop-shadow(0 0 10px rgba(var(--sc-accent-rgb,168,85,247),.48))}
   .scl-msg{text-align:center;color:var(--sc-muted,#9898B0);font-size:15px;padding-top:30%}
   .scl-plain{white-space:pre-wrap;font-size:15px;line-height:1.6;color:var(--sc-text,#F0F0F7)}
 
@@ -190,8 +256,8 @@
   #scl-page-body .scl-l.cur{opacity:1;filter:none;color:#fff;transform:translate3d(0,0,0) scale(1.02)}
   #scl-page-body .scl-l.cur .scl-w{color:rgba(255,255,255,.46);opacity:1}
   #scl-page-body .scl-l.cur .scl-w.done{color:#fff;opacity:1}
-  #scl-page-body .scl-l.cur .scl-w.now{color:var(--lp-accent);opacity:1;transform:translate3d(0,-2px,0) scale(1.04);text-shadow:0 0 22px var(--lp-glow)}
-  .scl-sparkle{position:absolute;top:-4px;pointer-events:none;font-size:11px;line-height:1;color:var(--lp-accent);text-shadow:0 0 10px var(--lp-glow);will-change:transform,opacity;animation:sclSparkle .65s cubic-bezier(.2,.8,.2,1) forwards}
+  #scl-page-body .scl-l.cur .scl-w.now{opacity:1;color:#fff;background-image:linear-gradient(90deg,#ffffff calc(var(--wp,0%) - 14%),var(--lp-accent) var(--wp,0%),rgba(255,255,255,.44) calc(var(--wp,0%) + 16%));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;transform:translate3d(0,-2px,0) scale(1.045);filter:drop-shadow(0 0 16px var(--lp-glow))}
+  .scl-sparkle{position:absolute;top:-4px;pointer-events:none;font-size:11px;line-height:1;color:var(--lp-accent);-webkit-text-fill-color:var(--lp-accent);text-shadow:0 0 10px var(--lp-glow);will-change:transform,opacity;animation:sclSparkle .65s cubic-bezier(.2,.8,.2,1) forwards}
   @keyframes sclSparkle{0%{opacity:.95;transform:translate3d(0,0,0) scale(.75)}100%{opacity:0;transform:translate3d(var(--sx,6px),-18px,0) scale(1.15)}}
   #scl-page-body .scl-plain{font-size:20px;line-height:1.75;text-align:left;max-width:740px;color:rgba(255,255,255,.92)}
   #scl-page-body .scl-msg{padding-top:16vh;font-size:19px;text-align:left;color:rgba(255,255,255,.68)}
@@ -238,7 +304,7 @@
   html[data-sc-dark="0"] #scl-page #scl-page-body .scl-l.cur{color:#1a1a1d}
   html[data-sc-dark="0"] #scl-page #scl-page-body .scl-l.cur .scl-w{color:rgba(26,26,29,.45)}
   html[data-sc-dark="0"] #scl-page #scl-page-body .scl-l.cur .scl-w.done{color:#1a1a1d;opacity:1}
-  html[data-sc-dark="0"] #scl-page #scl-page-body .scl-l.cur .scl-w.now{color:var(--lp-accent);opacity:1;text-shadow:0 0 18px var(--lp-glow)}
+  html[data-sc-dark="0"] #scl-page #scl-page-body .scl-l.cur .scl-w.now{opacity:1;color:var(--lp-accent);background-image:linear-gradient(90deg,#1a1a1d calc(var(--wp,0%) - 14%),var(--lp-accent) var(--wp,0%),rgba(26,26,29,.36) calc(var(--wp,0%) + 16%));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;transform:translate3d(0,-2px,0) scale(1.045);filter:drop-shadow(0 0 12px var(--lp-glow))}
   html[data-sc-dark="0"] #scl-page #scl-page-body .scl-plain{color:rgba(26,26,29,.9)}
   html[data-sc-dark="0"] #scl-page #scl-page-body .scl-msg{color:rgba(26,26,29,.62)}
 
@@ -801,18 +867,31 @@
     return '';
   }
 
-  function getActiveAudioTime() {
+  function getActiveAudioTime(refDur) {
+    const checkEl = a => {
+      if (!a || a.paused || !Number.isFinite(a.currentTime)) return null;
+      if (!(a.currentTime > 0 || a.readyState >= 2)) return null;
+      const finDur = (Number.isFinite(a.duration) && a.duration > 0) ? a.duration : 0;
+      if (finDur > 0 && refDur > 0 && Math.abs(finDur - refDur) > 8.0) return null;
+      return { t: a.currentTime, dur: finDur };
+    };
     for (const a of trackedAudio) {
-      if (a && !a.paused && Number.isFinite(a.currentTime) && Number.isFinite(a.duration) && a.duration > 0) {
-        return { t: a.currentTime, dur: a.duration };
-      }
+      const res = checkEl(a);
+      if (res) return res;
     }
     const media = document.querySelectorAll('audio,video');
     for (let i = 0; i < media.length; i++) {
       const a = media[i];
-      if (!a.paused && Number.isFinite(a.currentTime) && Number.isFinite(a.duration) && a.duration > 0) {
-        trackedAudio.add(a);
-        return { t: a.currentTime, dur: a.duration };
+      const res = checkEl(a);
+      if (res) {
+        registerAudio(a);
+        return res;
+      }
+    }
+    if (msState && playing) {
+      const age = performance.now() - msState.ts;
+      if (age >= 0 && age < 15000 && (refDur <= 0 || !msState.dur || Math.abs(msState.dur - refDur) < 8.0)) {
+        return { t: msState.pos + (age / 1000) * (msState.rate || 1), dur: msState.dur || 0 };
       }
     }
     return null;
@@ -860,14 +939,14 @@
     const posTxt = pe ? (pe.textContent || '').trim() : '';
     const domPos = pe ? secs(posTxt) : 0;
     const domDur = de ? secs(de.textContent) : 0;
-    const activeAudio = getActiveAudioTime();
+    const activeAudio = getActiveAudioTime(domDur);
 
     let pos = domPos;
     let dur = domDur;
     let hasExactAudio = false;
-    if (activeAudio && (domDur <= 0 || Math.abs(activeAudio.dur - domDur) < 3.0)) {
+    if (activeAudio) {
       pos = activeAudio.t;
-      dur = activeAudio.dur;
+      if (activeAudio.dur > 0) dur = activeAudio.dur;
       hasExactAudio = true;
     } else if (domDur > 0) {
       const bar = document.querySelector('.playbackTimeline__progressBar');
@@ -997,6 +1076,7 @@
     if (hasInlineTags) {
       const chunks = text.split(tagRe);
       let curTagT = lineStart;
+      let lastTagT = null;
       const groups = [];
       let curGroup = { start: lineStart, words: [] };
 
@@ -1006,6 +1086,7 @@
         if (tagT !== null) {
           if (curGroup.words.length) groups.push(curGroup);
           curTagT = tagT;
+          lastTagT = tagT;
           curGroup = { start: curTagT, words: [] };
           continue;
         }
@@ -1022,12 +1103,15 @@
           }
         }
       }
+      const trailingEndT = (!curGroup.words.length && lastTagT !== null && lastTagT > lineStart + 0.05) ? lastTagT : null;
       if (curGroup.words.length) groups.push(curGroup);
 
-      const lineEnd = (nextLineStart > lineStart + 0.05) ? nextLineStart : (curTagT + 3.0);
+      const lineEnd = trailingEndT !== null
+        ? trailingEndT
+        : ((nextLineStart > lineStart + 0.05) ? nextLineStart : (curTagT + 3.0));
       for (let g = 0; g < groups.length; g++) {
         const gStart = groups[g].start;
-        const gEnd = (g + 1 < groups.length) ? Math.max(gStart + 0.12, groups[g + 1].start) : Math.max(gStart + 0.35, lineEnd);
+        const gEnd = (g + 1 < groups.length) ? Math.max(gStart + 0.12, groups[g + 1].start) : Math.max(gStart + 0.15, lineEnd);
         distributeSegment(groups[g].words, gStart, gEnd);
       }
     } else {
@@ -1058,7 +1142,7 @@
       parts.length = 0;
       parts.push({ text: '♪', isWs: false, wIdx: 0 });
     }
-    return { t: lineStart, s: text.replace(/<\d+:\d+(?:[.:]\d+)?>/g, '').trim(), parts, words };
+    return { t: lineStart, s: text.replace(/<\d+:\d+(?:[.:]\d+)?>/g, '').trim(), parts, words, hasInlineTags };
   }
 
   function prepareLines(rawLines) {
@@ -1071,8 +1155,8 @@
 
   function curPos() {
     let pos;
-    const a = playing ? getActiveAudioTime() : null;
-    if (a && (lastDur <= 0 || Math.abs(a.dur - lastDur) < 3.0)) {
+    const a = playing ? getActiveAudioTime(lastDur) : null;
+    if (a) {
       pos = a.t;
     } else {
       pos = basePos + (playing ? (performance.now() - baseTs) / 1000 : 0);
@@ -1195,8 +1279,18 @@
     }
     if (r.id !== reqId) return;
     lines = prepareLines(r.synced);
+    hasWordSync = lines.some(l => !!l.hasInlineTags);
     plain = r.plain || '';
     source = r.source || '';
+    uiLivePill = '';
+    if (pageOpen) {
+      const lpEl = qp('#scl-live-pill');
+      if (lpEl) {
+        const lp = playing ? (hasWordSync ? 'WORD SYNC' : 'LIVE') : 'PAUSED';
+        uiLivePill = lp;
+        lpEl.textContent = lp;
+      }
+    }
     state = 'done';
     renderAll();
     update(curPos() + syncOffset, true);
@@ -1278,12 +1372,29 @@
         const nextCls = 'scl-w' + (i < wIdx ? ' done' : i === wIdx ? ' now' : '');
         if (wEls[i].className !== nextCls) {
           wEls[i].className = nextCls;
+          if (i !== wIdx) wEls[i].style.removeProperty('--wp');
           if (isPage && i === wIdx && (cleanWordLen(wEls[i].textContent) >= 4 || wIdx === 0)) {
             spawnSparkles(wEls[i]);
           }
         }
       }
     }
+  }
+
+  function updateWordProgress(idx, wIdx, posNow) {
+    if (idx < 0 || !lines[idx] || !lines[idx].words || wIdx < 0 || wIdx >= lines[idx].words.length) return;
+    const w = lines[idx].words[wIdx];
+    const span = Math.max(0.06, (w.end || (w.t + 0.35)) - w.t);
+    const pct = Math.min(100, Math.max(0, ((posNow - w.t) / span) * 100)).toFixed(1) + '%';
+    const apply = container => {
+      if (!container) return;
+      const lEl = container.children[idx];
+      if (lEl && lEl._wEls && lEl._wEls[wIdx]) {
+        lEl._wEls[wIdx].style.setProperty('--wp', pct);
+      }
+    };
+    if (open) apply(body());
+    if (pageOpen) apply(pageBody());
   }
 
   function findActiveIndices(p) {
@@ -1407,6 +1518,7 @@
     const lineChanged = idx !== cur;
     const wordChanged = wIdx !== curW;
     if (!lineChanged && !wordChanged && !force) {
+      updateWordProgress(idx, wIdx, posNow);
       if (pageOpen) updateVibeCard(idx, rawPos, false);
       return;
     }
@@ -1427,6 +1539,7 @@
         }
       }
     }
+    updateWordProgress(idx, wIdx, posNow);
   }
 
   setInterval(() => {
@@ -1514,7 +1627,7 @@
         uiIslBadge = islB;
         qp('#scl-isl-badge').textContent = islB;
       }
-      const lp = playing ? 'LIVE' : 'PAUSED';
+      const lp = playing ? (hasWordSync ? 'WORD SYNC' : 'LIVE') : 'PAUSED';
       if (lp !== uiLivePill) {
         uiLivePill = lp;
         qp('#scl-live-pill').textContent = lp;
