@@ -729,6 +729,110 @@ fn token_overlap_ratio(a: &str, b: &str) -> f64 {
     (matches as f64) / (ta.len().max(tb.len()) as f64)
 }
 
+fn strip_matching_delims(s: &str, pred: impl Fn(&str) -> bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < s.len() {
+        let b = s.as_bytes()[i];
+        if b == b'(' || b == b'[' {
+            let close = if b == b'(' { ')' } else { ']' };
+            if let Some(rel) = s[i + 1..].find(close) {
+                let inner = &s[i + 1..i + 1 + rel];
+                if pred(inner) {
+                    i += 1 + rel + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+pub fn clean_query_title(title: &str) -> String {
+    let tag_prefixes = [
+        "ft.", "ft ", "feat.", "feat ", "featuring", "with ", "при уч.", "при уч ",
+        "prod.", "prod ", "official", "lyric", "audio", "video", "visualizer",
+        "visualiser", "remaster", "free download", "out now", "explicit", "clean",
+        "sped up", "slowed", "reverb",
+    ];
+    let tag_keywords = [
+        "official", "lyric", "audio", "video", "visualizer", "visualiser",
+        "remaster", "free download", "out now", "prod.",
+    ];
+    let stripped = strip_matching_delims(title, |inner| {
+        let low = inner.trim().to_lowercase();
+        tag_prefixes.iter().any(|p| low.starts_with(p))
+            || tag_keywords.iter().any(|k| low.contains(k))
+    });
+    let mut base = stripped.as_str();
+    let lower = stripped.to_lowercase();
+    for marker in [" feat.", " feat ", " ft.", " ft ", " featuring ", " при уч.", " при уч "] {
+        if let Some(idx) = lower.find(marker) {
+            base = &stripped[..idx];
+            break;
+        }
+    }
+    base.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_all_brackets(s: &str) -> String {
+    strip_matching_delims(s, |_| true)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn strip_lrc_timestamps_for_stub(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < s.len() {
+        let ch = s[i..].chars().next().unwrap();
+        if ch == '[' || ch == '<' {
+            let close = if ch == '[' { ']' } else { '>' };
+            if let Some(rel) = s[i + 1..].find(close) {
+                let inner = &s[i + 1..i + 1 + rel];
+                if !inner.is_empty()
+                    && inner.contains(':')
+                    && inner.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '.')
+                {
+                    i += 1 + rel + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+pub fn is_yandex_paywall_stub(text: &str) -> bool {
+    let clean = strip_lrc_timestamps_for_stub(text);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+    if non_empty_lines <= 3 && trimmed.chars().count() <= 260 {
+        let low = trimmed.to_lowercase();
+        let phrases = [
+            "подключите подписку на плюс",
+            "подписку на плюс",
+            "чтобы видеть тексты песен",
+            "оформите подписку",
+            "subscribe to yandex plus",
+            "yandex plus subscription",
+        ];
+        if phrases.iter().any(|p| low.contains(p)) {
+            return true;
+        }
+    }
+    false
+}
+
 fn strip_duplicate_artist_prefix<'a>(artist: &str, title: &'a str) -> &'a str {
     let a = artist.trim();
     let t = title.trim();
@@ -766,17 +870,18 @@ const TRANSLATION_MARKERS: [&str; 15] = [
 impl LrclibProvider {
     fn score_rec(r: &Rec, artist: &str, title: &str, dur: f64, idx: usize) -> f64 {
         let mut score = if has_synced(r) { 1000.0 } else { 100.0 };
-        if has_word_sync_rec(r) {
-            score += 250.0;
-        }
+        let mut dur_ok = true;
         if dur > 0.0 {
             if let Some(rd) = r.duration {
                 if rd.is_finite() && rd > 0.0 {
-                    score -= (rd - dur).abs().min(300.0);
+                    let diff = (rd - dur).abs();
+                    score -= diff.min(300.0);
+                    dur_ok = diff <= 6.0;
                 }
             }
         }
 
+        let mut artist_ok = true;
         let req_artist = artist.trim();
         if !req_artist.is_empty() {
             if let Some(ra) = r.artist_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -790,11 +895,13 @@ impl LrclibProvider {
                         score += 25.0 * ratio.max(0.4);
                     } else {
                         score -= 120.0;
+                        artist_ok = false;
                     }
                 }
             }
         }
 
+        let mut title_ok = true;
         let req_title = title.trim();
         if !req_title.is_empty() {
             if let Some(rt) = r.track_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -808,6 +915,7 @@ impl LrclibProvider {
                         score += 20.0 * ratio.max(0.4);
                     } else {
                         score -= 80.0;
+                        title_ok = false;
                     }
                 }
             }
@@ -829,15 +937,18 @@ impl LrclibProvider {
             .unwrap_or("");
         let lyr_head: String = lyr_raw.lines().take(6).collect::<Vec<_>>().join(" ").to_lowercase();
 
+        let mut has_translation_marker = false;
         for marker in TRANSLATION_MARKERS {
             if !title_low.contains(marker)
                 && (meta_sample.contains(marker) || lyr_head.contains(marker))
             {
                 score -= 220.0;
+                has_translation_marker = true;
                 break;
             }
         }
 
+        let mut is_dual_lang = false;
         if let Some(synced) = r.synced.as_deref().filter(|s| !s.trim().is_empty()) {
             let parsed = parse_lrc(synced);
             if parsed.len() >= 4 {
@@ -849,6 +960,7 @@ impl LrclibProvider {
                 }
                 if (dup_count as f64) / (parsed.len() as f64) > 0.35 {
                     score -= 120.0;
+                    is_dual_lang = true;
                 }
             }
         }
@@ -869,8 +981,22 @@ impl LrclibProvider {
             if req_script == lyr_script {
                 score += 80.0;
             } else {
-                score -= 95.0;
+                score -= if req_script == Script::Latin {
+                    35.0
+                } else {
+                    95.0
+                };
             }
+        }
+
+        if has_word_sync_rec(r)
+            && artist_ok
+            && title_ok
+            && dur_ok
+            && !has_translation_marker
+            && !is_dual_lang
+        {
+            score += 35.0;
         }
 
         score -= (idx as f64) * 0.5;
@@ -905,7 +1031,7 @@ impl LrclibProvider {
             if let Some(r) = get_json::<Rec>(agent, &url) {
                 if has_any(&r) {
                     let r_score = Self::score_rec(&r, artist, clean_title, dur, 0);
-                    if has_word_sync_rec(&r) && r_score >= 1150.0 {
+                    if has_word_sync_rec(&r) && r_score >= 1020.0 {
                         return r;
                     }
                     let search_url = format!(
@@ -954,12 +1080,19 @@ impl LyricsProvider for LrclibProvider {
 
     fn fetch(&self, artist: &str, title: &str, dur: f64) -> Rec {
         let agent = lrclib_agent();
-        let clean_title = strip_duplicate_artist_prefix(artist, title);
-        let primary = self.query(&agent, artist, clean_title, dur);
+        let clean_title = clean_query_title(strip_duplicate_artist_prefix(artist, title));
+        let primary = self.query(&agent, artist, &clean_title, dur);
         if has_synced(&primary) {
             return primary;
         }
-        if let Some((split_artist, split_title)) = split_artist_title(clean_title) {
+        let bare = strip_all_brackets(&clean_title);
+        if !bare.is_empty() && bare != clean_title {
+            let no_br = self.query(&agent, artist, &bare, dur);
+            if has_synced(&no_br) || (!has_any(&primary) && has_any(&no_br)) {
+                return no_br;
+            }
+        }
+        if let Some((split_artist, split_title)) = split_artist_title(&clean_title) {
             let split = self.query(&agent, split_artist, split_title, dur);
             if has_synced(&split) || (!has_any(&primary) && has_any(&split)) {
                 return split;
@@ -1058,7 +1191,8 @@ impl LyricsProvider for YandexProvider {
         let (Some(token), _) = resolve_yandex_token() else {
             return Rec::default();
         };
-        let q = format!("{} {}", artist, title).trim().to_string();
+        let clean_title = clean_query_title(strip_duplicate_artist_prefix(artist, title));
+        let q = format!("{} {}", artist, clean_title).trim().to_string();
         if q.is_empty() {
             return Rec::default();
         }
@@ -1097,13 +1231,13 @@ impl LyricsProvider for YandexProvider {
                     .call()
                 {
                     let text = r.into_string().unwrap_or_default();
-                    if !parse_lrc(&text).is_empty() {
-                        return Rec {
-                            synced: Some(text),
-                            ..Rec::default()
-                        };
-                    }
-                    if !text.trim().is_empty() {
+                    if !is_yandex_paywall_stub(&text) {
+                        if !parse_lrc(&text).is_empty() {
+                            return Rec {
+                                synced: Some(text),
+                                ..Rec::default()
+                            };
+                        }
                         return Rec {
                             plain: Some(text),
                             ..Rec::default()
@@ -1127,7 +1261,7 @@ impl LyricsProvider for YandexProvider {
                     .call()
                 {
                     let text = r.into_string().unwrap_or_default();
-                    if !text.trim().is_empty() {
+                    if !is_yandex_paywall_stub(&text) {
                         return Rec {
                             plain: Some(text),
                             ..Rec::default()
@@ -1140,7 +1274,7 @@ impl LyricsProvider for YandexProvider {
         let supp_url = format!("https://api.music.yandex.net/tracks/{}/supplement", id);
         if let Some(v) = yandex_get_json(&supp_url, &token) {
             if let Some(full) = v["result"]["lyrics"]["fullLyrics"].as_str() {
-                if !full.trim().is_empty() {
+                if !is_yandex_paywall_stub(full) {
                     return Rec {
                         plain: Some(full.to_string()),
                         ..Rec::default()
@@ -1164,11 +1298,50 @@ fn split_artist_title(title: &str) -> Option<(&str, &str)> {
     }
 }
 
+fn strip_inline_word_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn lyrics_token_match_ratio(a: &str, b: &str) -> f64 {
+    let ta: Vec<String> = norm_tokens(a).into_iter().take(80).collect();
+    let tb: Vec<String> = norm_tokens(b).into_iter().take(80).collect();
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let hits = ta.iter().filter(|t| tb.contains(t)).count();
+    (hits as f64) / (ta.len().min(tb.len()) as f64)
+}
+
+fn ttml_duration_ok(ttml_elrc: &str, dur: f64) -> bool {
+    let parsed = parse_lrc(ttml_elrc);
+    if parsed.len() < 3 {
+        return false;
+    }
+    if dur > 0.0 {
+        let last_t = parsed.last().map(|x| x.0).unwrap_or(0.0);
+        if last_t > dur + 12.0 || (dur >= 45.0 && last_t < dur * 0.45) {
+            return false;
+        }
+    }
+    true
+}
+
 fn upgrade_word_sync(
     mut r: Rec,
     source: &'static str,
     artist: &str,
     title: &str,
+    dur: f64,
 ) -> (Rec, &'static str) {
     if r.has_word_sync.unwrap_or(false) {
         if let Some(elrc) = r.lyricsfile.as_deref().and_then(parse_lyricsfile_to_elrc) {
@@ -1194,19 +1367,34 @@ fn upgrade_word_sync(
         );
     }
     if source == "LRCLIB" {
-        let clean_title = strip_duplicate_artist_prefix(artist, title);
-        if let Some(ttml_elrc) = fetch_boidu_ttml(&lrclib_agent(), artist, clean_title) {
+        let clean_title = clean_query_title(strip_duplicate_artist_prefix(artist, title));
+        if let Some(ttml_elrc) = fetch_boidu_ttml(&lrclib_agent(), artist, &clean_title) {
             let req_meta = format!("{} {}", artist, clean_title);
             let ttml_clean: String = parse_lrc(&ttml_elrc)
                 .into_iter()
-                .map(|(_, s)| s)
+                .take(12)
+                .map(|(_, s)| strip_inline_word_tags(&s))
                 .collect::<Vec<_>>()
                 .join(" ");
             let script_ok = match (dominant_script(&req_meta), dominant_script(&ttml_clean)) {
                 (Some(a), Some(b)) => a == b,
                 _ => true,
             };
-            if script_ok {
+            let existing_clean: String = r
+                .synced
+                .as_deref()
+                .map(|s| {
+                    parse_lrc(s)
+                        .into_iter()
+                        .take(12)
+                        .map(|(_, line)| strip_inline_word_tags(&line))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            let content_ok = existing_clean.trim().is_empty()
+                || lyrics_token_match_ratio(&existing_clean, &ttml_clean) >= 0.25;
+            if script_ok && ttml_duration_ok(&ttml_elrc, dur) && content_ok {
                 r.synced = Some(ttml_elrc);
                 return (r, "Apple TTML");
             }
@@ -1232,24 +1420,37 @@ fn fetch_with_providers(
 
     let p_rec = primary.fetch(artist, title, dur);
     if has_synced(&p_rec) {
-        return upgrade_word_sync(p_rec, primary.name(), artist, title);
+        return upgrade_word_sync(p_rec, primary.name(), artist, title, dur);
     }
 
     let f_rec = fallback.fetch(artist, title, dur);
     if has_synced(&f_rec) {
-        return upgrade_word_sync(f_rec, fallback.name(), artist, title);
+        return upgrade_word_sync(f_rec, fallback.name(), artist, title, dur);
     }
 
-    let clean_title = strip_duplicate_artist_prefix(artist, title);
-    if let Some(ttml_elrc) = fetch_boidu_ttml(&lrclib_agent(), artist, clean_title) {
-        return (
-            Rec {
-                synced: Some(ttml_elrc),
-                plain: p_rec.plain.or(f_rec.plain),
-                ..Default::default()
-            },
-            "Apple TTML",
-        );
+    let clean_title = clean_query_title(strip_duplicate_artist_prefix(artist, title));
+    if let Some(ttml_elrc) = fetch_boidu_ttml(&lrclib_agent(), artist, &clean_title) {
+        let req_meta = format!("{} {}", artist, clean_title);
+        let ttml_clean: String = parse_lrc(&ttml_elrc)
+            .into_iter()
+            .take(12)
+            .map(|(_, s)| strip_inline_word_tags(&s))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script_ok = match (dominant_script(&req_meta), dominant_script(&ttml_clean)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        if script_ok && ttml_duration_ok(&ttml_elrc, dur) {
+            return (
+                Rec {
+                    synced: Some(ttml_elrc),
+                    plain: p_rec.plain.or(f_rec.plain),
+                    ..Default::default()
+                },
+                "Apple TTML",
+            );
+        }
     }
 
     if has_any(&p_rec) {
@@ -1639,5 +1840,73 @@ lines:
             lines[0].1,
             "<00:04.284>Yeah, <00:05.100>plan<00:07.478>"
         );
+    }
+
+    #[test]
+    fn word_sync_never_overrides_wrong_song_or_wrong_duration() {
+        let exact_line = Rec {
+            synced: Some("[00:14.00]Girls just wanna have fun".to_string()),
+            duration: Some(187.0),
+            artist_name: Some("LVL1".to_string()),
+            track_name: Some("FVN!".to_string()),
+            ..Default::default()
+        };
+        let wrong_title_ws = Rec {
+            synced: Some("[00:10.00]Completely wrong track".to_string()),
+            has_word_sync: Some(true),
+            lyricsfile: Some("lines:\n- text: Wrong\n  start_ms: 10000\n  words:\n  - text: Wrong\n    start_ms: 10000".to_string()),
+            duration: Some(187.0),
+            artist_name: Some("LVL1".to_string()),
+            track_name: Some("Totally Different Song".to_string()),
+            ..Default::default()
+        };
+        let wrong_dur_ws = Rec {
+            synced: Some("[00:14.00]Girls just wanna have fun".to_string()),
+            has_word_sync: Some(true),
+            lyricsfile: Some("lines:\n- text: Girls\n  start_ms: 14000\n  words:\n  - text: Girls\n    start_ms: 14000".to_string()),
+            duration: Some(215.0),
+            artist_name: Some("LVL1".to_string()),
+            track_name: Some("FVN!".to_string()),
+            ..Default::default()
+        };
+
+        let picked1 = LrclibProvider::pick_best(
+            vec![wrong_title_ws, wrong_dur_ws, exact_line.clone()],
+            "LVL1",
+            "FVN!",
+            187.0,
+        );
+        assert_eq!(picked1.track_name.as_deref(), Some("FVN!"));
+        assert!(!has_word_sync_rec(&picked1));
+
+        let exact_ws = Rec {
+            synced: Some("[00:14.00]Girls just wanna have fun".to_string()),
+            has_word_sync: Some(true),
+            lyricsfile: Some("lines:\n- text: Girls\n  start_ms: 14000\n  words:\n  - text: Girls\n    start_ms: 14000".to_string()),
+            duration: Some(188.0),
+            artist_name: Some("LVL1".to_string()),
+            track_name: Some("FVN!".to_string()),
+            ..Default::default()
+        };
+        let picked2 = LrclibProvider::pick_best(vec![exact_line, exact_ws], "LVL1", "FVN!", 187.0);
+        assert!(has_word_sync_rec(&picked2));
+    }
+
+    #[test]
+    fn clean_query_title_strips_feat_and_noise_tags() {
+        assert_eq!(clean_query_title("EDM (feat. Платина)"), "EDM");
+        assert_eq!(clean_query_title("Track [ft. Someone] (Official Audio)"), "Track");
+        assert_eq!(clean_query_title("Song feat. Artist & Friend"), "Song");
+    }
+
+    #[test]
+    fn yandex_paywall_stub_detection() {
+        assert!(is_yandex_paywall_stub(
+            "[00:00.00] Подключите подписку на Плюс, чтобы видеть тексты песен"
+        ));
+        assert!(is_yandex_paywall_stub(""));
+        assert!(!is_yandex_paywall_stub(
+            "[00:10.00] Первая строчка песни\n[00:14.00] Вторая строчка песни\n[00:18.00] Третья строчка песни\n[00:22.00] Четвёртая строчка"
+        ));
     }
 }
