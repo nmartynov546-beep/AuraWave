@@ -150,14 +150,15 @@
         font-family: "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
         color: var(--sc-text, #f4f4fa);
       }
+      #aw-wave-modal, #aw-wave-modal * { box-sizing: border-box; }
       #aw-wave-modal.on { display: flex; }
       #aw-wave-card {
         position: relative;
-        width: min(760px, calc(100vw - 32px));
+        width: min(820px, calc(100vw - 32px));
         max-height: calc(100vh - 36px);
         overflow-y: auto;
         border-radius: 26px;
-        padding: 24px 26px 22px;
+        padding: 22px 26px 22px;
         background: linear-gradient(155deg, rgba(var(--sc-bg-rgb, 14,14,20), .94), rgba(var(--sc-toolbar-rgb, 20,20,30), .92));
         border: 1px solid rgba(var(--sc-accent-rgb, 168,85,247), .36);
         box-shadow: 0 28px 80px rgba(0,0,0,.68), inset 0 1px 0 rgba(255,255,255,.12);
@@ -188,25 +189,32 @@
       }
       .aw-w-close:hover { background: rgba(255,255,255,.14); border-color: var(--sc-accent, #a855f7); }
       .aw-w-hero {
-        display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 22px; align-items: center;
+        display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 22px; align-items: center;
+        padding: 16px 18px;
+        border-radius: 18px;
+        background: rgba(255,255,255,.035);
+        border: 1px solid rgba(255,255,255,.09);
       }
       .aw-orb-wrap {
-        position: relative; width: 220px; height: 220px;
+        position: relative; width: 204px; height: 204px;
+        border-radius: 50%;
+        background: radial-gradient(circle, rgba(var(--sc-accent-rgb, 168,85,247), .18) 0%, rgba(0,0,0,0) 70%);
         display: flex; align-items: center; justify-content: center;
       }
-      #aw-wave-orb { width: 220px; height: 220px; display: block; cursor: pointer; }
+      #aw-wave-orb { width: 204px; height: 204px; display: block; cursor: pointer; }
       #aw-orb-play {
         position: absolute;
         width: 58px; height: 58px; border-radius: 50%;
         border: 1px solid rgba(255,255,255,.32);
         background: rgba(10,10,16,.55);
         backdrop-filter: blur(10px);
-        color: #fff; font-size: 20px; font-weight: 800;
+        color: #fff; font-size: 20px; font-weight: 800; line-height: 1;
         cursor: pointer;
         display: flex; align-items: center; justify-content: center;
         box-shadow: 0 8px 28px rgba(0,0,0,.45);
         transition: transform .15s ease, background .18s ease;
       }
+      #aw-orb-play.paused { padding-left: 3px; }
       #aw-orb-play:hover { transform: scale(1.08); background: var(--sc-accent, #a855f7); color: var(--sc-accent-text, #fff); }
       .aw-w-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
       .aw-w-now-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -215,6 +223,7 @@
         background: rgba(255,255,255,.07); flex-shrink: 0;
         border: 1px solid rgba(255,255,255,.12);
       }
+      #aw-wave-art:not([src]), #aw-wave-art[src=""] { display: none; }
       .aw-w-titles { flex: 1; min-width: 0; }
       #aw-wave-title {
         font-size: 17px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -251,10 +260,21 @@
       .aw-w-btn:hover { background: rgba(255,255,255,.14); border-color: var(--sc-accent, #a855f7); }
       .aw-w-btn.pri { background: var(--sc-accent, #a855f7); border-color: var(--sc-accent, #a855f7); color: var(--sc-accent-text, #fff); }
       .aw-w-btn.liked { color: #f43f5e; border-color: rgba(244,63,94,.5); background: rgba(244,63,94,.14); }
-      .aw-w-filters { display: flex; flex-direction: column; gap: 9px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.08); }
-      .aw-w-frow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .aw-w-filters {
+        display: flex; flex-direction: column; gap: 10px;
+        padding: 14px 16px;
+        border-radius: 16px;
+        background: rgba(255,255,255,.025);
+        border: 1px solid rgba(255,255,255,.07);
+      }
+      .aw-w-frow {
+        display: grid;
+        grid-template-columns: 96px minmax(0, 1fr);
+        align-items: center;
+        gap: 8px 12px;
+      }
+      .aw-w-chips { display: flex; flex-wrap: wrap; gap: 7px; }
       .aw-w-flbl {
-        width: 88px; flex-shrink: 0;
         font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
         color: var(--sc-muted, #9898b0);
       }
@@ -275,6 +295,7 @@
       @media (max-width: 680px) {
         .aw-w-hero { grid-template-columns: 1fr; justify-items: center; }
         .aw-w-info { width: 100%; }
+        .aw-w-frow { grid-template-columns: 1fr; gap: 6px; }
       }
     `;
     (document.head || document.documentElement).appendChild(st);
@@ -2037,8 +2058,8 @@
           </div>
           <div class="aw-w-hero">
             <div class="aw-orb-wrap">
-              <canvas id="aw-wave-orb" width="440" height="440"></canvas>
-              <button id="aw-orb-play" type="button" title="Запустить / Пауза">▶</button>
+              <canvas id="aw-wave-orb" width="408" height="408"></canvas>
+              <button id="aw-orb-play" class="paused" type="button" title="Запустить / Пауза">▶</button>
             </div>
             <div class="aw-w-info">
               <div class="aw-w-now-row">
@@ -2104,6 +2125,8 @@
         lEl.className = 'aw-w-flbl';
         lEl.textContent = row.label;
         rEl.appendChild(lEl);
+        const chipsEl = document.createElement('div');
+        chipsEl.className = 'aw-w-chips';
         for (const opt of row.opts) {
           const b = document.createElement('button');
           b.type = 'button';
@@ -2117,8 +2140,9 @@
               waveNext(true);
             }
           };
-          rEl.appendChild(b);
+          chipsEl.appendChild(b);
         }
+        rEl.appendChild(chipsEl);
         host.appendChild(rEl);
       }
     }
@@ -2140,18 +2164,45 @@
       if (!orbBtn) return;
 
       const activeWave = engineState.active;
-      orbBtn.textContent = (activeWave && engineState.playing) ? '❚❚' : '▶';
+      const isPlaying = !!(activeWave && engineState.playing);
+      orbBtn.textContent = isPlaying ? '❚❚' : '▶';
+      orbBtn.classList.toggle('paused', !isPlaying);
       if (activeWave) {
         ttl.textContent = engineState.title || 'Моя волна';
         artistEl.textContent = engineState.artist || 'SoundCloud';
-        if (engineState.art) { artEl.src = engineState.art; artEl.style.visibility = 'visible'; }
-        else artEl.style.visibility = 'hidden';
+        if (engineState.art) {
+          artEl.src = engineState.art;
+          artEl.style.visibility = 'visible';
+        } else {
+          artEl.removeAttribute('src');
+        }
         const pct = engineState.dur > 0 ? Math.min(100, (engineState.pos / engineState.dur) * 100) : 0;
         fill.style.width = pct.toFixed(1) + '%';
         tcur.textContent = fmtMmSs(engineState.pos);
         tdur.textContent = fmtMmSs(engineState.dur);
+      } else {
+        artEl.removeAttribute('src');
       }
       if (likeBtn) likeBtn.classList.toggle('liked', !!engineState.liked);
+    }
+
+    function resolveRgbTriplet(cs) {
+      const rawRgb = (cs.getPropertyValue('--sc-accent-rgb') || '').trim();
+      const rgbParts = rawRgb.match(/\d+/g);
+      if (rgbParts && rgbParts.length >= 3) {
+        return rgbParts.slice(0, 3).join(',');
+      }
+      const rawAccent = (cs.getPropertyValue('--sc-accent') || '').trim();
+      const fnParts = rawAccent.match(/\d+/g);
+      if (rawAccent.startsWith('rgb') && fnParts && fnParts.length >= 3) {
+        return fnParts.slice(0, 3).join(',');
+      }
+      const hex = rawAccent.match(/^#?([0-9a-f]{6})$/i);
+      if (hex) {
+        const n = parseInt(hex[1], 16);
+        return ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255);
+      }
+      return '168,85,247';
     }
 
     function drawWaveOrb() {
@@ -2165,26 +2216,26 @@
       ctx.clearRect(0, 0, w, h);
 
       const cs = getComputedStyle(document.documentElement);
-      const accent = (cs.getPropertyValue('--sc-accent') || '#a855f7').trim();
+      const accentRgb = resolveRgbTriplet(cs);
       const mood = engineState.waveFilters.mood;
-      const secColor = mood === 'Бодрое' ? '#ff4d6d'
-        : mood === 'Весёлое' ? '#fbbf24'
-        : mood === 'Спокойное' ? '#22d3ee'
-        : mood === 'Грустное' ? '#6366f1'
-        : '#ec4899';
+      const secRgb = mood === 'Бодрое' ? '255,77,109'
+        : mood === 'Весёлое' ? '251,191,36'
+        : mood === 'Спокойное' ? '34,211,238'
+        : mood === 'Грустное' ? '99,102,241'
+        : '236,72,153';
 
       const playingNow = engineState.active && engineState.playing;
-      wavePhase += playingNow ? 0.042 : 0.014;
-      const energy = playingNow ? (1.0 + 0.14 * Math.sin(wavePhase * 2.3)) : 0.78;
+      wavePhase += playingNow ? 0.042 : 0.015;
+      const energy = playingNow ? (1.0 + 0.14 * Math.sin(wavePhase * 2.3)) : 0.88;
 
       // Ambient outer glow
-      const glow = ctx.createRadialGradient(cx, cy, 40, cx, cy, 200);
-      glow.addColorStop(0, accent + '66');
-      glow.addColorStop(0.55, secColor + '2a');
+      const glow = ctx.createRadialGradient(cx, cy, 34, cx, cy, w * 0.48);
+      glow.addColorStop(0, 'rgba(' + accentRgb + ',0.44)');
+      glow.addColorStop(0.55, 'rgba(' + secRgb + ',0.18)');
       glow.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(cx, cy, 200, 0, Math.PI * 2);
+      ctx.arc(cx, cy, w * 0.48, 0, Math.PI * 2);
       ctx.fill();
 
       // Swirling layered organic ribbons
@@ -2193,11 +2244,11 @@
         ctx.translate(cx, cy);
         ctx.rotate(wavePhase * (layer % 2 === 0 ? 0.45 : -0.35) + layer * 0.9);
         ctx.beginPath();
-        const baseR = (108 - layer * 10) * energy;
-        const pts = 48;
+        const baseR = (w * 0.25 - layer * 9) * energy;
+        const pts = 54;
         for (let i = 0; i <= pts; i++) {
           const ang = (i / pts) * Math.PI * 2;
-          const ripple = Math.sin(ang * (3 + layer) + wavePhase * (2.2 + layer * 0.4)) * (9 + layer * 3);
+          const ripple = Math.sin(ang * (3 + layer) + wavePhase * (2.2 + layer * 0.4)) * (8 + layer * 2.8);
           const r = baseR + ripple;
           const x = Math.cos(ang) * r;
           const y = Math.sin(ang) * r;
@@ -2206,18 +2257,26 @@
         }
         ctx.closePath();
         const g = ctx.createLinearGradient(-baseR, -baseR, baseR, baseR);
-        g.addColorStop(0, accent + (layer === 0 ? 'cc' : '77'));
-        g.addColorStop(0.5, secColor + 'aa');
-        g.addColorStop(1, '#22d3ee88');
+        g.addColorStop(0, 'rgba(' + accentRgb + ',' + (layer === 0 ? '0.82' : '0.52') + ')');
+        g.addColorStop(0.5, 'rgba(' + secRgb + ',0.68)');
+        g.addColorStop(1, 'rgba(34,211,238,0.55)');
+        ctx.fillStyle = 'rgba(' + accentRgb + ',' + (0.20 - layer * 0.035).toFixed(3) + ')';
+        ctx.fill();
         ctx.strokeStyle = g;
-        ctx.lineWidth = layer === 0 ? 4 : 2.5;
+        ctx.lineWidth = layer === 0 ? 3.5 : 2.2;
         ctx.stroke();
-        if (layer === 1) {
-          ctx.fillStyle = accent + '24';
-          ctx.fill();
-        }
         ctx.restore();
       }
+
+      // Soft inner core highlight around the play button
+      const core = ctx.createRadialGradient(cx, cy, 12, cx, cy, 68);
+      core.addColorStop(0, 'rgba(' + secRgb + ',0.32)');
+      core.addColorStop(0.65, 'rgba(' + accentRgb + ',0.16)');
+      core.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = core;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 68, 0, Math.PI * 2);
+      ctx.fill();
 
       waveOrbRaf = requestAnimationFrame(drawWaveOrb);
     }
