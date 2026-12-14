@@ -9,7 +9,7 @@ use wry::Rect;
 
 use crate::themes::{Rgb, ThemeDefinition};
 
-pub const TOOLBAR_HEIGHT_LOGICAL: f64 = 34.0;
+pub const TOOLBAR_HEIGHT_LOGICAL: f64 = 38.0;
 pub const TOOLBAR_HTML: &str = include_str!("toolbar.html");
 pub const DESKTOP_BRIDGE_JS: &str = include_str!("desktop_bridge.js");
 
@@ -21,7 +21,7 @@ pub struct WebViewBounds {
     pub toolbar_px: u32,
 }
 
-/// Compute exact physical pixel bounds for the top 34px toolbar and bottom content WebView.
+/// Compute exact physical pixel bounds for the top 38px toolbar and bottom content WebView.
 pub fn compute_webview_bounds(
     win_width: u32,
     win_height: u32,
@@ -120,6 +120,8 @@ pub enum ToolbarAction {
     ToggleLyrics,
     #[serde(rename = "openLyricsPage")]
     OpenLyricsPage,
+    #[serde(rename = "openMyWave")]
+    OpenMyWave,
     #[serde(rename = "showThemeMenu")]
     ShowThemeMenu { x: f64, y: f64 },
     #[serde(rename = "toggleMini")]
@@ -191,25 +193,25 @@ mod tests {
     fn bounds_math_scales_cleanly_and_sums_to_window_height() {
         let b1 = compute_webview_bounds(1280, 820, 1.0, true);
         assert!(b1.show_toolbar);
-        assert_eq!(b1.toolbar_px, 34);
+        assert_eq!(b1.toolbar_px, 38);
         assert_eq!(
             b1.toolbar.size,
-            Size::Physical(PhysicalSize::new(1280, 34))
+            Size::Physical(PhysicalSize::new(1280, 38))
         );
         assert_eq!(
             b1.content.position,
-            Position::Physical(PhysicalPosition::new(0, 34))
+            Position::Physical(PhysicalPosition::new(0, 38))
         );
         assert_eq!(
             b1.content.size,
-            Size::Physical(PhysicalSize::new(1280, 786))
+            Size::Physical(PhysicalSize::new(1280, 782))
         );
 
         let b_hidpi = compute_webview_bounds(1920, 1080, 1.5, true);
-        assert_eq!(b_hidpi.toolbar_px, 51);
+        assert_eq!(b_hidpi.toolbar_px, 57);
         assert_eq!(
             b_hidpi.content.size,
-            Size::Physical(PhysicalSize::new(1920, 1029))
+            Size::Physical(PhysicalSize::new(1920, 1023))
         );
 
         let b_hidden = compute_webview_bounds(1280, 820, 1.5, false);
@@ -236,6 +238,10 @@ mod tests {
         assert_eq!(
             parse_toolbar_action(r#"{"action":"showThemeMenu","x":912.5,"y":30}"#),
             Some(ToolbarAction::ShowThemeMenu { x: 912.5, y: 30.0 })
+        );
+        assert_eq!(
+            parse_toolbar_action(r#"{"action":"openMyWave"}"#),
+            Some(ToolbarAction::OpenMyWave)
         );
         assert_eq!(
             parse_toolbar_action(r#"{"action":"toggleLyrics"}"#),

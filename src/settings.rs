@@ -27,6 +27,12 @@ pub struct AppSettings {
     pub custom_proxy: String,
     pub proxy_scope: String,
     pub borderless: bool,
+    #[serde(default = "default_auto_unlock")]
+    pub auto_region_unlock: bool,
+}
+
+fn default_auto_unlock() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -54,6 +60,7 @@ impl Default for AppSettings {
             custom_proxy: String::new(),
             proxy_scope: "soundcloud".to_string(),
             borderless: false,
+            auto_region_unlock: true,
         }
     }
 }
@@ -70,6 +77,10 @@ impl AppSettings {
         Self::app_data_folder().join("WebView2")
     }
 
+    pub fn webview_toolbar_data_folder() -> PathBuf {
+        Self::app_data_folder().join("WebView2Toolbar")
+    }
+
     pub fn settings_path() -> PathBuf {
         Self::app_data_folder().join("settings.json")
     }
@@ -82,6 +93,12 @@ impl AppSettings {
                     parsed.home_url = "https://soundcloud.com/discover".to_string();
                 }
                 parsed.zoom_factor = parsed.zoom_factor.clamp(0.5, 2.0);
+                let bad_x = matches!(parsed.window_x, Some(x) if !(-10000..=30000).contains(&x));
+                let bad_y = matches!(parsed.window_y, Some(y) if !(-10000..=30000).contains(&y));
+                if bad_x || bad_y {
+                    parsed.window_x = None;
+                    parsed.window_y = None;
+                }
                 if parsed.window_width < 420 {
                     parsed.window_width = 1280;
                 }
@@ -163,6 +180,7 @@ mod tests {
         assert!(def.doh_enabled);
         assert_eq!(def.custom_proxy, "");
         assert_eq!(def.proxy_scope, "soundcloud");
+        assert!(def.auto_region_unlock);
     }
 
     #[test]
@@ -176,6 +194,7 @@ mod tests {
         assert!(parsed.doh_enabled);
         assert_eq!(parsed.custom_proxy, "");
         assert_eq!(parsed.proxy_scope, "soundcloud");
+        assert!(parsed.auto_region_unlock);
         assert_eq!(normalize_proxy_scope("ALL"), "all");
         assert_eq!(normalize_proxy_scope("soundcloud"), "soundcloud");
         assert_eq!(normalize_proxy_scope("other"), "soundcloud");

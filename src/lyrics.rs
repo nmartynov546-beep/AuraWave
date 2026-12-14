@@ -19,11 +19,25 @@ enum IpcRequest {
         clear_token: bool,
         custom_proxy: Option<String>,
         proxy_scope: Option<String>,
+        auto_region_unlock: Option<bool>,
     },
     #[serde(rename = "autoDetectProxy")]
     AutoDetectProxy,
     #[serde(rename = "checkRegion")]
     CheckRegion,
+    #[serde(rename = "autoUnlockRegion")]
+    AutoUnlockRegion,
+    #[serde(rename = "searchUnblockedTrack")]
+    SearchUnblockedTrack {
+        #[serde(alias = "requestId", default)]
+        id: u64,
+        #[serde(default)]
+        artist: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        client_id: String,
+    },
     #[serde(rename = "openExternal")]
     OpenExternal { url: String },
     #[serde(rename = "lyrics")]
@@ -91,6 +105,7 @@ struct SettingsResp {
     prefer_hq_audio: bool,
     custom_proxy: String,
     proxy_scope: String,
+    auto_region_unlock: bool,
 }
 
 #[derive(Serialize)]
@@ -110,6 +125,24 @@ struct RegionStatusResp {
     country: String,
     unrestricted: bool,
     error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_proxy: Option<String>,
+}
+
+#[derive(Serialize)]
+struct UnblockedTrackResp {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(rename = "requestId")]
+    request_id: u64,
+    found: bool,
+    title: String,
+    artist: String,
+    artwork: String,
+    duration: u64,
+    #[serde(rename = "transcodingUrl")]
+    transcoding_url: String,
+    permalink: String,
 }
 
 /// Parse a single LRC timestamp tag like `mm:ss`, `mm:ss.xx`, `mm:ss.xxx`, or `mm:ss:xx`.
@@ -1474,8 +1507,650 @@ fn settings_response() -> Option<String> {
         prefer_hq_audio: s.prefer_hq_audio,
         custom_proxy: s.custom_proxy,
         proxy_scope: s.proxy_scope,
+        auto_region_unlock: s.auto_region_unlock,
     })
     .ok()
+}
+
+#[derive(Deserialize, Default, Clone)]
+pub struct ScUser {
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+pub struct ScFormat {
+    #[serde(default)]
+    pub protocol: Option<String>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+pub struct ScTranscoding {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub snipped: Option<bool>,
+    #[serde(default)]
+    pub format: Option<ScFormat>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+pub struct ScMedia {
+    #[serde(default)]
+    pub transcodings: Vec<ScTranscoding>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+pub struct ScTrack {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub permalink_url: Option<String>,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub duration: Option<u64>,
+    #[serde(default)]
+    pub policy: Option<String>,
+    #[serde(default)]
+    pub snipped: Option<bool>,
+    #[serde(default)]
+    pub streamable: Option<bool>,
+    #[serde(default)]
+    pub user: Option<ScUser>,
+    #[serde(default)]
+    pub media: Option<ScMedia>,
+}
+
+#[derive(Deserialize, Default)]
+struct ScSearchResp {
+    #[serde(default)]
+    collection: Vec<ScTrack>,
+}
+
+#[derive(Deserialize, Default)]
+struct ScStreamResolveResp {
+    #[serde(default)]
+    url: Option<String>,
+}
+
+fn pick_unblocked_transcoding(track: &ScTrack) -> Option<(&str, bool)> {
+    if let Some(policy) = track.policy.as_deref() {
+        let up = policy.trim().to_ascii_uppercase();
+        if up == "BLOCK" || up == "SNIP" {
+            return None;
+        }
+    }
+    if track.snipped.unwrap_or(false) || track.streamable == Some(false) {
+        return None;
+    }
+    let media = track.media.as_ref()?;
+    let playable: Vec<&ScTranscoding> = media
+        .transcodings
+        .iter()
+        .filter(|t| {
+            !t.snipped.unwrap_or(false)
+                && t.url.as_deref().map_or(false, |u| !u.trim().is_empty())
+        })
+        .collect();
+    if playable.is_empty() {
+        return None;
+    }
+    if let Some(prog) = playable.iter().find(|t| {
+        t.format
+            .as_ref()
+            .and_then(|f| f.protocol.as_deref())
+            .map_or(false, |p| p.eq_ignore_ascii_case("progressive"))
+    }) {
+        return Some((prog.url.as_deref()?, true));
+    }
+    if let Some(mp3) = playable.iter().find(|t| {
+        t.preset
+            .as_deref()
+            .map_or(false, |p| p.to_ascii_lowercase().contains("mp3"))
+    }) {
+        return Some((mp3.url.as_deref()?, false));
+    }
+    playable
+        .first()
+        .and_then(|t| t.url.as_deref().map(|u| (u, false)))
+}
+
+pub fn score_unblocked_mirror(
+    track: &ScTrack,
+    req_artist: &str,
+    req_title: &str,
+) -> Option<(f64, String, bool)> {
+    let (tc_url, is_prog) = pick_unblocked_transcoding(track)?;
+    let dur_ms = track.duration.unwrap_or(0);
+    if dur_ms < 20_000 {
+        return None;
+    }
+
+    let req_clean = clean_query_title(strip_duplicate_artist_prefix(req_artist, req_title));
+    let cand_title_raw = track.title.as_deref().unwrap_or("").trim();
+    let cand_clean = clean_query_title(cand_title_raw);
+    let title_ratio = token_overlap_ratio(&req_clean, &cand_clean)
+        .max(token_overlap_ratio(req_title, cand_title_raw));
+    if !req_clean.is_empty()
+        && title_ratio <= 0.0
+        && !cand_clean
+            .to_lowercase()
+            .contains(&req_clean.to_lowercase())
+    {
+        return None;
+    }
+
+    let req_a = req_artist.trim();
+    let cand_user = track
+        .user
+        .as_ref()
+        .and_then(|u| u.username.as_deref())
+        .unwrap_or("");
+    let artist_match = if req_a.is_empty() {
+        0.0
+    } else {
+        token_overlap_ratio(req_a, cand_user).max(token_overlap_ratio(req_a, cand_title_raw))
+    };
+
+    let mut score = title_ratio * 65.0 + artist_match * 30.0;
+    if is_prog {
+        score += 15.0;
+    }
+
+    let req_low = req_title.to_lowercase();
+    let cand_low = cand_title_raw.to_lowercase();
+    if dur_ms > 900_000
+        && !req_low.contains("mix")
+        && !req_low.contains("set")
+        && !req_low.contains("live")
+        && !req_low.contains("hour")
+    {
+        score -= 25.0;
+    }
+
+    for noise in [
+        "nightcore",
+        "8d",
+        "bass boosted",
+        "sped up",
+        "slowed",
+        "reverb",
+        "karaoke",
+        "instrumental",
+        "acapella",
+        "mashup",
+    ] {
+        if cand_low.contains(noise) && !req_low.contains(noise) {
+            score -= 30.0;
+        }
+    }
+
+    Some((score, tc_url.to_string(), is_prog))
+}
+
+pub fn pick_best_unblocked_mirror(
+    tracks: &[ScTrack],
+    req_artist: &str,
+    req_title: &str,
+) -> Option<(ScTrack, String)> {
+    let has_tokens = !norm_tokens(req_title).is_empty();
+    let mut best: Option<(f64, ScTrack, String)> = None;
+    for tr in tracks {
+        let Some((score, tc_url, _)) = score_unblocked_mirror(tr, req_artist, req_title) else {
+            continue;
+        };
+        if has_tokens && score <= 15.0 {
+            continue;
+        }
+        if best.as_ref().map_or(true, |(b_score, _, _)| score > *b_score) {
+            best = Some((score, tr.clone(), tc_url));
+        }
+    }
+    best.map(|(_, tr, tc_url)| (tr, tc_url))
+}
+
+fn resolve_sc_transcoding_url(agent: &ureq::Agent, tc_url: &str, client_id: &str) -> String {
+    let sep = if tc_url.contains('?') { '&' } else { '?' };
+    let resolve_url = format!("{}{}client_id={}", tc_url, sep, enc(client_id));
+    if let Ok(resp) = agent
+        .get(&resolve_url)
+        .set("User-Agent", USER_AGENT)
+        .set("Accept", "application/json")
+        .timeout(Duration::from_secs(5))
+        .call()
+    {
+        if let Ok(parsed) = resp.into_json::<ScStreamResolveResp>() {
+            if let Some(url) = parsed.url.filter(|u| !u.trim().is_empty()) {
+                return url;
+            }
+        }
+    }
+    tc_url.to_string()
+}
+
+fn extract_video_id_from_url(raw: &str) -> Option<String> {
+    if let Some(pos) = raw.find("v=") {
+        let rest = &raw[pos + 2..];
+        let vid: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if !vid.is_empty() {
+            return Some(vid);
+        }
+    }
+    None
+}
+
+fn search_piped_or_invidious(
+    agent: &ureq::Agent,
+    id: u64,
+    artist: &str,
+    title: &str,
+    clean_title: &str,
+) -> Option<UnblockedTrackResp> {
+    let a_trim = artist.trim();
+    let base_q = if !a_trim.is_empty()
+        && !clean_title.to_lowercase().contains(&a_trim.to_lowercase())
+    {
+        format!("{} {} audio", a_trim, clean_title)
+    } else {
+        format!("{} audio", clean_title)
+    };
+    let q_trim = base_q.trim();
+    if q_trim.is_empty() {
+        return None;
+    }
+
+    let req_low = title.to_lowercase();
+    let noise_words = [
+        "nightcore", "8d", "bass boosted", "sped up", "slowed", "reverb", "karaoke",
+    ];
+    let score_candidate = |cand_title: &str, cand_uploader: &str, dur_sec: u64| -> Option<f64> {
+        if dur_sec > 0 && dur_sec < 20 {
+            return None;
+        }
+        let tr = token_overlap_ratio(clean_title, cand_title).max(token_overlap_ratio(title, cand_title));
+        if !clean_title.is_empty() && tr <= 0.0 && !cand_title.to_lowercase().contains(&clean_title.to_lowercase()) {
+            return None;
+        }
+        let ar = if a_trim.is_empty() {
+            0.0
+        } else {
+            token_overlap_ratio(a_trim, cand_uploader).max(token_overlap_ratio(a_trim, cand_title))
+        };
+        let mut s = tr * 65.0 + ar * 30.0;
+        let cl = cand_title.to_lowercase();
+        for n in noise_words {
+            if cl.contains(n) && !req_low.contains(n) {
+                s -= 30.0;
+            }
+        }
+        if dur_sec > 900 && !req_low.contains("mix") && !req_low.contains("set") {
+            s -= 25.0;
+        }
+        Some(s)
+    };
+
+    let piped_hosts = [
+        "https://pipedapi.kavin.rocks",
+        "https://api.piped.private.coffee",
+        "https://pipedapi.adminforge.de",
+    ];
+    for base in piped_hosts {
+        let search_url = format!("{}/search?q={}&filter=music_songs", base, enc(q_trim));
+        let Ok(resp) = agent
+            .get(&search_url)
+            .set("User-Agent", USER_AGENT)
+            .set("Accept", "application/json")
+            .timeout(Duration::from_secs(4))
+            .call()
+        else {
+            continue;
+        };
+        let Ok(val) = resp.into_json::<serde_json::Value>() else {
+            continue;
+        };
+        let Some(items) = val.get("items").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut best: Option<(f64, String, String, String, String, u64)> = None;
+        for item in items.iter().take(10) {
+            let url_str = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(vid) = extract_video_id_from_url(url_str) else {
+                continue;
+            };
+            let ct = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let cu = item.get("uploaderName").and_then(|v| v.as_str()).unwrap_or("");
+            let dur = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+            let Some(sc) = score_candidate(ct, cu, dur) else {
+                continue;
+            };
+            let art = item
+                .get("thumbnail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if best.as_ref().map_or(true, |(bs, ..)| sc > *bs) {
+                best = Some((sc, vid, ct.to_string(), cu.to_string(), art, dur));
+            }
+        }
+        let Some((_, vid, ct, cu, art, dur_s)) = best else {
+            continue;
+        };
+        let stream_url = format!("{}/streams/{}", base, enc(&vid));
+        let Ok(sresp) = agent
+            .get(&stream_url)
+            .set("User-Agent", USER_AGENT)
+            .set("Accept", "application/json")
+            .timeout(Duration::from_secs(4))
+            .call()
+        else {
+            continue;
+        };
+        let Ok(sval) = sresp.into_json::<serde_json::Value>() else {
+            continue;
+        };
+        let Some(streams) = sval.get("audioStreams").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut picked_audio: Option<(i64, String)> = None;
+        for st in streams {
+            let Some(u) = st.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let mime = st.get("mimeType").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            let bitrate = st.get("bitrate").and_then(|v| v.as_i64()).unwrap_or(0);
+            let bonus = if mime.contains("audio/mp4") { 500_000 } else { 0 };
+            let rank = bitrate + bonus;
+            if picked_audio.as_ref().map_or(true, |(br, _)| rank > *br) {
+                picked_audio = Some((rank, u.to_string()));
+            }
+        }
+        if let Some((_, audio_url)) = picked_audio {
+            let final_dur = sval
+                .get("duration")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(dur_s)
+                .saturating_mul(1000);
+            return Some(UnblockedTrackResp {
+                kind: "unblockedTrack",
+                request_id: id,
+                found: true,
+                title: if ct.is_empty() { title.to_string() } else { ct },
+                artist: if !cu.is_empty() { cu } else { artist.to_string() },
+                artwork: sval
+                    .get("thumbnailUrl")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or(art),
+                duration: final_dur,
+                transcoding_url: audio_url,
+                permalink: format!("https://www.youtube.com/watch?v={}", vid),
+            });
+        }
+    }
+
+    let inv_hosts = [
+        "https://inv.nadeko.net",
+        "https://invidious.nerdvpn.de",
+    ];
+    for base in inv_hosts {
+        let search_url = format!("{}/api/v1/search?q={}&type=video", base, enc(q_trim));
+        let Ok(resp) = agent
+            .get(&search_url)
+            .set("User-Agent", USER_AGENT)
+            .set("Accept", "application/json")
+            .timeout(Duration::from_secs(4))
+            .call()
+        else {
+            continue;
+        };
+        let Ok(items) = resp.into_json::<Vec<serde_json::Value>>() else {
+            continue;
+        };
+        let mut best: Option<(f64, String, String, String, u64)> = None;
+        for item in items.iter().take(10) {
+            let Some(vid) = item.get("videoId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let ct = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let cu = item.get("author").and_then(|v| v.as_str()).unwrap_or("");
+            let dur = item.get("lengthSeconds").and_then(|v| v.as_u64()).unwrap_or(0);
+            let Some(sc) = score_candidate(ct, cu, dur) else {
+                continue;
+            };
+            if best.as_ref().map_or(true, |(bs, ..)| sc > *bs) {
+                best = Some((sc, vid.to_string(), ct.to_string(), cu.to_string(), dur));
+            }
+        }
+        let Some((_, vid, ct, cu, dur_s)) = best else {
+            continue;
+        };
+        let vid_url = format!("{}/api/v1/videos/{}", base, enc(&vid));
+        let Ok(vresp) = agent
+            .get(&vid_url)
+            .set("User-Agent", USER_AGENT)
+            .set("Accept", "application/json")
+            .timeout(Duration::from_secs(4))
+            .call()
+        else {
+            continue;
+        };
+        let Ok(vval) = vresp.into_json::<serde_json::Value>() else {
+            continue;
+        };
+        let Some(formats) = vval.get("adaptiveFormats").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut picked_audio: Option<(i64, String)> = None;
+        for fmt in formats {
+            let typ = fmt.get("type").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+            if !typ.starts_with("audio/") {
+                continue;
+            }
+            let Some(u) = fmt.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let bitrate = fmt
+                .get("bitrate")
+                .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .unwrap_or(0);
+            let bonus = if typ.contains("audio/mp4") { 500_000 } else { 0 };
+            let rank = bitrate + bonus;
+            if picked_audio.as_ref().map_or(true, |(br, _)| rank > *br) {
+                picked_audio = Some((rank, u.to_string()));
+            }
+        }
+        if let Some((_, audio_url)) = picked_audio {
+            let thumb = vval
+                .get("videoThumbnails")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|t| t.get("url"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            return Some(UnblockedTrackResp {
+                kind: "unblockedTrack",
+                request_id: id,
+                found: true,
+                title: if ct.is_empty() { title.to_string() } else { ct },
+                artist: if !cu.is_empty() { cu } else { artist.to_string() },
+                artwork: thumb,
+                duration: dur_s.saturating_mul(1000),
+                transcoding_url: audio_url,
+                permalink: format!("https://www.youtube.com/watch?v={}", vid),
+            });
+        }
+    }
+
+    None
+}
+
+fn search_unblocked_track(id: u64, artist: &str, title: &str, client_id: &str) -> UnblockedTrackResp {
+    let empty_resp = || UnblockedTrackResp {
+        kind: "unblockedTrack",
+        request_id: id,
+        found: false,
+        title: String::new(),
+        artist: String::new(),
+        artwork: String::new(),
+        duration: 0,
+        transcoding_url: String::new(),
+        permalink: String::new(),
+    };
+
+    let clean_title = clean_query_title(strip_duplicate_artist_prefix(artist, title));
+    let a_trim = artist.trim();
+    let q1 = if !a_trim.is_empty()
+        && !clean_title.to_lowercase().contains(&a_trim.to_lowercase())
+    {
+        format!("{} {}", a_trim, clean_title).trim().to_string()
+    } else {
+        clean_title.trim().to_string()
+    };
+    let q2 = clean_title.trim().to_string();
+    if q1.is_empty() && q2.is_empty() {
+        return empty_resp();
+    }
+
+    let agent = lrclib_agent();
+    let cid = client_id.trim();
+    if !cid.is_empty() {
+        let queries = if !q2.is_empty() && q2 != q1 {
+            vec![q1.as_str(), q2.as_str()]
+        } else {
+            vec![q1.as_str()]
+        };
+        for q in queries {
+            if q.is_empty() {
+                continue;
+            }
+            let url = format!(
+                "https://api-v2.soundcloud.com/search/tracks?q={}&client_id={}&limit=15&offset=0&linked_partitioning=1",
+                enc(q),
+                enc(cid)
+            );
+            let Ok(resp) = agent
+                .get(&url)
+                .set("User-Agent", USER_AGENT)
+                .set("Accept", "application/json")
+                .timeout(Duration::from_secs(6))
+                .call()
+            else {
+                continue;
+            };
+            let Ok(search) = resp.into_json::<ScSearchResp>() else {
+                continue;
+            };
+            if let Some((track, tc_url)) = pick_best_unblocked_mirror(&search.collection, artist, title) {
+                let resolved_url = resolve_sc_transcoding_url(&agent, &tc_url, cid);
+                let raw_art = track
+                    .artwork_url
+                    .or_else(|| track.user.as_ref().and_then(|u| u.avatar_url.clone()))
+                    .unwrap_or_default();
+                let artwork = if raw_art.contains("-large.") {
+                    raw_art.replace("-large.", "-t500x500.")
+                } else {
+                    raw_art
+                };
+
+                return UnblockedTrackResp {
+                    kind: "unblockedTrack",
+                    request_id: id,
+                    found: true,
+                    title: track.title.unwrap_or_else(|| title.to_string()),
+                    artist: track
+                        .user
+                        .and_then(|u| u.username)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| artist.to_string()),
+                    artwork,
+                    duration: track.duration.unwrap_or(0),
+                    transcoding_url: resolved_url,
+                    permalink: track.permalink_url.unwrap_or_default(),
+                };
+            }
+        }
+    }
+
+    if let Some(alt) = search_piped_or_invidious(&agent, id, artist, title, &clean_title) {
+        return alt;
+    }
+
+    empty_resp()
+}
+
+fn handle_auto_unlock_region() -> RegionStatusResp {
+    if let Some((url, country, _label)) = crate::bypass::auto_detect_unrestricted_local_proxy() {
+        let mut s = AppSettings::load();
+        s.custom_proxy = url.clone();
+        if s.proxy_scope.trim().is_empty() {
+            s.proxy_scope = "soundcloud".to_string();
+        }
+        s.save();
+        return RegionStatusResp {
+            kind: "regionStatus",
+            ok: true,
+            country,
+            unrestricted: true,
+            error: String::new(),
+            auto_proxy: Some(url),
+        };
+    }
+
+    let mut fallback_country = "RU".to_string();
+    if let Ok((country, unrestricted)) = crate::bypass::check_exit_region() {
+        if unrestricted {
+            let s = AppSettings::load();
+            return RegionStatusResp {
+                kind: "regionStatus",
+                ok: true,
+                country,
+                unrestricted: true,
+                error: String::new(),
+                auto_proxy: if s.custom_proxy.trim().is_empty() {
+                    None
+                } else {
+                    Some(s.custom_proxy)
+                },
+            };
+        }
+        fallback_country = country;
+    }
+
+    match crate::bypass::probe_foreign_proxies() {
+        Ok((url, country)) => {
+            let mut s = AppSettings::load();
+            s.custom_proxy = url.clone();
+            if s.proxy_scope.trim().is_empty() {
+                s.proxy_scope = "soundcloud".to_string();
+            }
+            s.save();
+            RegionStatusResp {
+                kind: "regionStatus",
+                ok: true,
+                country,
+                unrestricted: true,
+                error: String::new(),
+                auto_proxy: Some(url),
+            }
+        }
+        Err(_) => RegionStatusResp {
+            kind: "regionStatus",
+            ok: true,
+            country: fallback_country,
+            unrestricted: false,
+            error: "No free foreign node reachable right now — enable WARP / v2rayN / Clash or use Auto-Mirror playback".to_string(),
+            auto_proxy: None,
+        },
+    }
 }
 
 /// Opens an `https://` or `http://` URL in the user's default browser.
@@ -1516,6 +2191,7 @@ pub fn handle_request(body: &str) -> Option<String> {
                 clear_token,
                 custom_proxy,
                 proxy_scope,
+                auto_region_unlock,
             } => {
                 let mut s = AppSettings::load();
                 if let Some(p) = lyrics_provider {
@@ -1541,6 +2217,9 @@ pub fn handle_request(body: &str) -> Option<String> {
                 }
                 if let Some(sc) = proxy_scope {
                     s.proxy_scope = crate::settings::normalize_proxy_scope(&sc).to_string();
+                }
+                if let Some(au) = auto_region_unlock {
+                    s.auto_region_unlock = au;
                 }
                 s.save();
                 return settings_response();
@@ -1570,6 +2249,7 @@ pub fn handle_request(body: &str) -> Option<String> {
                         country,
                         unrestricted,
                         error: String::new(),
+                        auto_proxy: None,
                     },
                     Err(error) => RegionStatusResp {
                         kind: "regionStatus",
@@ -1577,8 +2257,22 @@ pub fn handle_request(body: &str) -> Option<String> {
                         country: String::new(),
                         unrestricted: false,
                         error,
+                        auto_proxy: None,
                     },
                 };
+                return serde_json::to_string(&resp).ok();
+            }
+            IpcRequest::AutoUnlockRegion => {
+                let resp = handle_auto_unlock_region();
+                return serde_json::to_string(&resp).ok();
+            }
+            IpcRequest::SearchUnblockedTrack {
+                id,
+                artist,
+                title,
+                client_id,
+            } => {
+                let resp = search_unblocked_track(id, &artist, &title, &client_id);
                 return serde_json::to_string(&resp).ok();
             }
             IpcRequest::Lyrics {
@@ -1908,5 +2602,83 @@ lines:
         assert!(!is_yandex_paywall_stub(
             "[00:10.00] Первая строчка песни\n[00:14.00] Вторая строчка песни\n[00:18.00] Третья строчка песни\n[00:22.00] Четвёртая строчка"
         ));
+    }
+
+    #[test]
+    fn unblocked_mirror_scoring_filters_blocked_snipped_and_prefers_clean_progressive() {
+        let mk_tc = |url: &str, proto: &str, preset: &str, snipped: bool| ScTranscoding {
+            url: Some(url.to_string()),
+            preset: Some(preset.to_string()),
+            snipped: Some(snipped),
+            format: Some(ScFormat {
+                protocol: Some(proto.to_string()),
+            }),
+        };
+
+        let blocked = ScTrack {
+            title: Some("LVL1 - FVN!".to_string()),
+            duration: Some(187_000),
+            policy: Some("BLOCK".to_string()),
+            user: Some(ScUser {
+                username: Some("LVL1".to_string()),
+                avatar_url: None,
+            }),
+            media: Some(ScMedia {
+                transcodings: vec![mk_tc("https://api-v2.soundcloud.com/media/1/prog", "progressive", "mp3_0_1", false)],
+            }),
+            ..Default::default()
+        };
+
+        let snipped = ScTrack {
+            title: Some("LVL1 - FVN!".to_string()),
+            duration: Some(187_000),
+            policy: Some("SNIP".to_string()),
+            snipped: Some(true),
+            user: Some(ScUser {
+                username: Some("LVL1".to_string()),
+                avatar_url: None,
+            }),
+            media: Some(ScMedia {
+                transcodings: vec![mk_tc("https://api-v2.soundcloud.com/media/2/hls", "hls", "mp3_0_1", true)],
+            }),
+            ..Default::default()
+        };
+
+        let nightcore = ScTrack {
+            title: Some("LVL1 - FVN! (Nightcore Sped Up)".to_string()),
+            duration: Some(150_000),
+            policy: Some("ALLOW".to_string()),
+            user: Some(ScUser {
+                username: Some("NightcoreUpload".to_string()),
+                avatar_url: None,
+            }),
+            media: Some(ScMedia {
+                transcodings: vec![mk_tc("https://api-v2.soundcloud.com/media/3/prog", "progressive", "mp3_0_1", false)],
+            }),
+            ..Default::default()
+        };
+
+        let clean_mirror = ScTrack {
+            title: Some("LVL1 - FVN! (Full Audio)".to_string()),
+            duration: Some(187_000),
+            policy: Some("ALLOW".to_string()),
+            user: Some(ScUser {
+                username: Some("MirrorArchive".to_string()),
+                avatar_url: None,
+            }),
+            media: Some(ScMedia {
+                transcodings: vec![
+                    mk_tc("https://api-v2.soundcloud.com/media/4/hls", "hls", "aac_160k", false),
+                    mk_tc("https://api-v2.soundcloud.com/media/4/prog", "progressive", "mp3_0_1", false),
+                ],
+            }),
+            ..Default::default()
+        };
+
+        let (picked, tc_url) =
+            pick_best_unblocked_mirror(&[blocked, snipped, nightcore, clean_mirror], "LVL1", "FVN!")
+                .expect("should pick clean mirror");
+        assert_eq!(picked.title.as_deref(), Some("LVL1 - FVN! (Full Audio)"));
+        assert_eq!(tc_url, "https://api-v2.soundcloud.com/media/4/prog");
     }
 }

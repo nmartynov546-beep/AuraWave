@@ -38,6 +38,8 @@ pub enum UserEvent {
     Lyrics(String),
     SettingsUpdated,
     OpenRegionSettings,
+    SetTheme(String),
+    OpenMyWave,
     PipeMessage(String),
     Tray(TrayIconEvent),
     Menu(MenuEvent),
@@ -139,6 +141,7 @@ pub struct TrayState {
     pub prev_id: MenuId,
     pub lyrics_id: MenuId,
     pub page_id: MenuId,
+    pub wave_id: MenuId,
     pub pin_id: MenuId,
     pub dpi_bypass_id: MenuId,
     pub close_to_tray_id: MenuId,
@@ -193,20 +196,36 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
     let acc_lum = (t.accent_color.r as u32 * 299 + t.accent_color.g as u32 * 587 + t.accent_color.b as u32 * 114) / 1000;
     let acc_text = if acc_lum > 175 { "#06131a" } else { "#ffffff" };
     let base_css = concat!(
-        ".sc-button-cta,.sc-button-primary,.sc-button-orange,.playButton{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;}",
-        ".sc-button-cta:hover,.sc-button-primary:hover,.playButton:hover{filter:brightness(1.08);}",
+        ".sc-button-cta,.sc-button-primary,.sc-button-orange,.playButton{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;transition:filter .18s ease,transform .15s ease,box-shadow .2s ease!important;}",
+        ".sc-button-cta:hover,.sc-button-primary:hover,.playButton:hover{filter:brightness(1.1);box-shadow:0 4px 18px rgba(var(--sc-accent-rgb,168,85,247),.35)!important;}",
         ".sc-button-selected.sc-button-like,.sc-button-selected.sc-button-repost,.sc-button-selected.sc-button-follow,.sc-button-selected{color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;}",
         ".sc-button-selected svg,.sc-button-selected svg path{fill:var(--sc-accent)!important;}",
         ".playbackTimeline__progressBar,.playbackTimeline__progressHandle,.volume__sliderProgress,.volume__sliderHandle{background-color:var(--sc-accent)!important;}",
         ".playControls__control,.repeatControl,.shuffleControl,.playControls__play{box-sizing:border-box!important;overflow:visible!important;}",
         ".shuffleControl.m-shuffling,.repeatControl.m-one,.repeatControl.m-all,.playControls__control.m-active{color:var(--sc-accent)!important;}",
         ".shuffleControl.m-shuffling svg path,.repeatControl.m-one svg path,.repeatControl.m-all svg path,.playControls__control.m-active svg path{fill:var(--sc-accent)!important;}",
-        ".playControls__bg,.playControls__wrapper{background-color:var(--sc-toolbar)!important;border-top:1px solid var(--sc-border)!important;}",
+        ".header,.header__inner{backdrop-filter:blur(18px) saturate(1.4)!important;-webkit-backdrop-filter:blur(18px) saturate(1.4)!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),.82)!important;border-bottom:1px solid var(--sc-border)!important;}",
+        ".playableTile,.audibleTile{border-radius:14px!important;padding:8px!important;transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .22s ease,border-color .22s ease!important;border:1px solid transparent!important;}",
+        ".playableTile:hover,.audibleTile:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(0,0,0,.28),0 0 0 1px rgba(var(--sc-accent-rgb,168,85,247),.28)!important;}",
+        ".playableTile__artwork,.audibleTile__artwork,.sound__coverArt,.soundBadge__avatar,.image__full{border-radius:10px!important;}",
+        ".playControls__bg{backdrop-filter:blur(22px) saturate(1.5)!important;-webkit-backdrop-filter:blur(22px) saturate(1.5)!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),.86)!important;border-top:1px solid var(--sc-border)!important;box-shadow:0 -8px 28px rgba(0,0,0,.28)!important;}",
+        ".playControls,.playControls__wrapper,.playControls__inner{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;transform:none!important;filter:none!important;overflow:visible!important;}",
+        ".playControls,.playControls__inner,.playControls__wrapper{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;overflow:visible!important;}",
+        ".playControls__inner{padding-left:12px!important;padding-right:12px!important;}",
+        ".playControls__elements{width:100%!important;min-width:0!important;display:flex!important;align-items:center!important;gap:4px!important;overflow:visible!important;box-sizing:border-box!important;}",
+        ".playControls__control,.playControls__volume,.volume,.skipControl,.playControl,.shuffleControl,.repeatControl,.volume__button{flex-shrink:0!important;overflow:visible!important;box-sizing:border-box!important;}",
+        ".playControls__volume,.volume{position:relative!important;z-index:80!important;}",
+        ".volume__sliderWrapper{z-index:260!important;pointer-events:auto!important;}",
+        ".playControls__timeline{flex:1 1 220px!important;min-width:120px!important;}",
+        ".playControls__soundBadge{width:auto!important;flex:0 1 360px!important;min-width:180px!important;max-width:38vw!important;overflow:visible!important;box-sizing:border-box!important;}",
+        ".playbackSoundBadge{width:100%!important;min-width:0!important;display:flex!important;align-items:center!important;overflow:visible!important;box-sizing:border-box!important;}",
+        ".playbackSoundBadge__titleContextContainer{flex:1 1 80px!important;min-width:60px!important;overflow:hidden!important;}",
+        ".queue,.queue__panel{z-index:260!important;}",
         ".playControls .sc-text,.playbackSoundBadge__titleLink,.playbackTimeline__duration{color:var(--sc-text)!important;}",
         ".playbackSoundBadge__lightLink,.playbackTimeline__timePassed{color:var(--sc-muted)!important;}",
         ".playbackSoundBadge__actions{display:flex!important;align-items:center!important;gap:4px!important;}",
-        ".playbackSoundBadge__actions .sc-button,.playbackSoundBadge__actions button{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;border-radius:4px!important;}",
-        ".playbackSoundBadge__showQueue,.playControls .playbackSoundBadge__showQueue,.playbackSoundBadge__actions .playbackSoundBadge__showQueue,.playbackSoundBadge__queueCircle,.playControls__queue,.queueControl,button.playbackSoundBadge__showQueue,button[title*='Next up' i],button[aria-label*='Next up' i],button[title*='Queue' i],button[aria-label*='Queue' i],button[title*='Очередь' i],button[aria-label*='Очередь' i]{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;margin:0 2px!important;border:1px solid var(--sc-border)!important;border-radius:4px!important;background-color:transparent!important;color:var(--sc-text)!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;vertical-align:middle!important;cursor:pointer!important;line-height:1!important;}",
+        ".playbackSoundBadge__actions .sc-button,.playbackSoundBadge__actions button{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;border-radius:6px!important;}",
+        ".playbackSoundBadge__showQueue,.playControls .playbackSoundBadge__showQueue,.playbackSoundBadge__actions .playbackSoundBadge__showQueue,.playbackSoundBadge__queueCircle,.playControls__queue,.queueControl,button.playbackSoundBadge__showQueue,button[title*='Next up' i],button[aria-label*='Next up' i],button[title*='Queue' i],button[aria-label*='Queue' i],button[title*='Очередь' i],button[aria-label*='Очередь' i]{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;margin:0 2px!important;border:1px solid var(--sc-border)!important;border-radius:6px!important;background-color:transparent!important;color:var(--sc-text)!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;vertical-align:middle!important;cursor:pointer!important;line-height:1!important;}",
         ".playbackSoundBadge__showQueue:hover,.playControls .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__actions .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__queueCircle:hover,.playControls__queue:hover,.queueControl:hover,button.playbackSoundBadge__showQueue:hover,button[title*='Next up' i]:hover,button[aria-label*='Next up' i]:hover,button[title*='Queue' i]:hover,button[aria-label*='Queue' i]:hover,button[title*='Очередь' i]:hover,button[aria-label*='Очередь' i]:hover{background-color:var(--sc-hover)!important;border-color:var(--sc-accent)!important;}",
         ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue,.playbackSoundBadge__showQueue.m-active,.playbackSoundBadge__showQueue.sc-button-selected,.playControls__queue.m-active,.queueControl.m-active{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;}",
         ".playbackSoundBadge__showQueue svg,.playControls .playbackSoundBadge__showQueue svg,.playbackSoundBadge__actions .playbackSoundBadge__showQueue svg,.playbackSoundBadge__queueCircle svg,.playControls__queue svg,.queueControl svg,button.playbackSoundBadge__showQueue svg,button[title*='Next up' i] svg,button[aria-label*='Next up' i] svg,button[title*='Queue' i] svg,button[aria-label*='Queue' i] svg,button[title*='Очередь' i] svg,button[aria-label*='Очередь' i] svg{width:16px!important;height:16px!important;max-width:16px!important;max-height:16px!important;display:block!important;margin:auto!important;fill:currentColor!important;}",
@@ -217,14 +236,28 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
             "html,body{--special-color:var(--sc-accent);--special-rgb:var(--sc-accent-rgb);--font-special-color:var(--sc-accent);--primary-color:var(--sc-accent);--secondary-color:var(--sc-surface-2);--surface-color:var(--sc-surface);--background-surface-color:var(--sc-bg);--background-highlight-color:var(--sc-surface-2);--background-base-color:var(--sc-bg);--background-surface:var(--sc-surface);--surface-primary:var(--sc-surface);--surface-secondary:var(--sc-surface-2);--border-primary:var(--sc-border);--border-secondary:var(--sc-border);--font-primary-color:var(--sc-text);--font-secondary-color:var(--sc-muted);--link-color:var(--sc-accent);--font-link-color:var(--sc-accent);--button-special-background-color:var(--sc-accent);--button-special-font-color:var(--sc-accent-text);--button-special-border-color:var(--sc-accent);--button-primary-background-color:var(--sc-accent);--button-primary-font-color:var(--sc-accent-text);--button-primary-border-color:var(--sc-accent);--button-secondary-background-color:var(--sc-surface-2);--button-secondary-font-color:var(--sc-text);--button-secondary-border-color:var(--sc-border);--checkbox-checked-background-color:var(--sc-accent);--checkbox-checked-border-color:var(--sc-accent);--toggle-on-body-background-color:var(--sc-accent);}",
             "::-webkit-scrollbar{width:10px;height:10px;}::-webkit-scrollbar-track{background:var(--sc-bg);}::-webkit-scrollbar-thumb{background:var(--sc-hover);border-radius:5px;border:2px solid var(--sc-bg);}::-webkit-scrollbar-thumb:hover{background:var(--sc-accent);}",
             "body,#app,#content,.l-container,.l-content,.l-main,.l-fluid-fixed,.l-sidebar-right,.stream__list,.searchList__item,.userMain__content{background-color:var(--sc-bg)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
-            ".header,.header__inner,.soundList__item,.sound__body,.sidebarModule,.whoToFollowModule,.mixedSelectionModule,.recentlyPlayedModule,.playableTile,.audibleTile,.tileGallery__sliderPanel,.trackItem,.compactTrackListItem,.modal__modal,.dropdownContent,.commentForm__wrapper,.listenEngagement,.queue,.queue__panel,.queueItemView,.playControls,.playControls__inner{background-color:var(--sc-surface)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
+            ".soundList__item,.sound__body,.sidebarModule,.whoToFollowModule,.mixedSelectionModule,.recentlyPlayedModule,.playableTile,.audibleTile,.tileGallery__sliderPanel,.trackItem,.compactTrackListItem,.modal__modal,.dropdownContent,.commentForm__wrapper,.listenEngagement,.queue,.queue__panel,.queueItemView{background-color:var(--sc-surface)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;border-radius:14px!important;}",
+            ".playControls,.playControls__inner{background-color:transparent!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
             ".g-tabs,.g-tabs-link,.sc-border-light,.sc-border-light-top,.sc-border-light-bottom,.sc-border-light-left,.sc-border-light-right{border-color:var(--sc-border)!important;}",
-            "input,textarea,.headerSearch__input{background-color:var(--sc-surface-2)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
+            "input,textarea,.headerSearch__input{background-color:var(--sc-surface-2)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;border-radius:10px!important;}",
             "input::placeholder,textarea::placeholder{color:var(--sc-muted)!important;}",
             ".trackItem:hover,.compactTrackListItem:hover,.dropdownContent a:hover,.dropdownContent button:hover,.queueItemView:hover{background-color:var(--sc-surface-2)!important;}",
+            ".g-nav-item.active>.g-nav-link,.g-nav-link.active,.g-nav-item.active>a{background-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;border-radius:8px!important;}",
             "h1,h2,h3,h4,.sc-text,.sc-link-primary,.sc-link-dark,.soundTitle__title,.trackItem__trackTitle,.compactTrackListItem__trackTitle,.playableTile__mainHeading,.header__navMenu>li>a{color:var(--sc-text)!important;}",
             ".sc-text-light,.sc-text-secondary,.sc-link-light,.sc-link-secondary,.soundTitle__username,.soundTitle__uploadTime,.trackItem__username,.compactTrackListItem__userName,.playableTile__usernameHeading,.sc-ministats{color:var(--sc-muted)!important;}",
-            "a:hover,.sc-link-primary:hover,.sc-link-dark:hover,.soundTitle__title:hover,.playbackSoundBadge__titleLink:hover,.header__navMenu>li>a.selected{color:var(--sc-accent)!important;}"
+            "a:hover,.sc-link-primary:hover,.sc-link-dark:hover,.soundTitle__title:hover,.playbackSoundBadge__titleLink:hover,.header__navMenu>li>a.selected{color:var(--sc-accent)!important;}",
+            "html[data-sc-theme='aurawave'] #content{background-image:radial-gradient(ellipse at 16% 10%,rgba(168,85,247,.10),transparent 46%),radial-gradient(ellipse at 86% 80%,rgba(34,211,238,.08),transparent 50%)!important;}",
+            "html[data-sc-theme='retro'] body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:2147483640;background:repeating-linear-gradient(0deg,rgba(255,122,47,.035) 0px,rgba(255,122,47,.035) 1px,transparent 1px,transparent 3px);mix-blend-mode:screen;}",
+            "html[data-sc-theme='retro'] #content{background-image:radial-gradient(ellipse at 20% 15%,rgba(255,122,47,.12),transparent 48%),radial-gradient(ellipse at 82% 85%,rgba(236,72,153,.10),transparent 52%)!important;}",
+            "html[data-sc-theme='retro'] .playButton,html[data-sc-theme='retro'] .sc-button-cta{background:linear-gradient(135deg,#FF7A2F,#E6458C)!important;box-shadow:0 0 18px rgba(255,122,47,.42),0 0 32px rgba(230,69,140,.2)!important;}",
+            "html[data-sc-theme='retro'] .playableTile:hover,html[data-sc-theme='retro'] .audibleTile:hover{border-color:rgba(255,122,47,.48)!important;box-shadow:0 10px 26px rgba(255,122,47,.18),0 0 16px rgba(230,69,140,.14)!important;}",
+            "html[data-sc-theme='snoop'] #content{background-image:radial-gradient(ellipse at 18% 12%,rgba(245,197,66,.09),transparent 48%),radial-gradient(ellipse at 84% 78%,rgba(16,185,129,.11),transparent 52%)!important;}",
+            "html[data-sc-theme='snoop'] .header,html[data-sc-theme='snoop'] .playControls{border-color:rgba(245,197,66,.32)!important;}",
+            "html[data-sc-theme='snoop'] .playableTile:hover,html[data-sc-theme='snoop'] .audibleTile:hover,html[data-sc-theme='snoop'] .soundList__item{border-color:rgba(245,197,66,.26)!important;}",
+            "html[data-sc-theme='snoop'] .playbackTimeline__progressBar,html[data-sc-theme='snoop'] .playButton,html[data-sc-theme='snoop'] .sc-button-cta{background:linear-gradient(135deg,#F5C542,#D49B1A)!important;box-shadow:0 0 14px rgba(245,197,66,.44)!important;color:#08120D!important;}",
+            "html[data-sc-theme='yandex'] #content{background-image:radial-gradient(ellipse at 22% 14%,rgba(255,204,0,.09),transparent 45%),radial-gradient(ellipse at 78% 76%,rgba(255,51,75,.09),transparent 50%)!important;}",
+            "html[data-sc-theme='yandex'] .playButton,html[data-sc-theme='yandex'] .sc-button-cta,html[data-sc-theme='yandex'] .playbackTimeline__progressBar{background:linear-gradient(135deg,#FFCC00,#FF334B)!important;box-shadow:0 0 16px rgba(255,120,30,.36)!important;color:#0C0C0F!important;}",
+            "html[data-sc-theme='yandex'] .playableTile:hover,html[data-sc-theme='yandex'] .audibleTile:hover{border-color:rgba(255,204,0,.42)!important;box-shadow:0 12px 28px rgba(255,51,75,.16)!important;}"
         )
     } else {
         ""
@@ -240,6 +273,7 @@ const apply=()=>{{
     r.dataset.scDark={:?};
     r.style.colorScheme={:?};
     r.style.setProperty('--sc-toolbar','rgb({},{},{})');
+    r.style.setProperty('--sc-toolbar-rgb','{},{},{}');
     r.style.setProperty('--sc-bg','rgb({},{},{})');
     r.style.setProperty('--sc-bg-rgb','{},{},{}');
     r.style.setProperty('--sc-surface','rgb({},{},{})');
@@ -263,6 +297,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
         t.id,
         if is_light { "0" } else { "1" },
         if is_light { "light" } else { "dark" },
+        t.toolbar_bg.r, t.toolbar_bg.g, t.toolbar_bg.b,
         t.toolbar_bg.r, t.toolbar_bg.g, t.toolbar_bg.b,
         t.body_bg.r, t.body_bg.g, t.body_bg.b,
         t.body_bg.r, t.body_bg.g, t.body_bg.b,
@@ -366,10 +401,12 @@ fn save_window_geometry(window: &Window, st: &AppState) {
     let mut s = st.settings.clone();
     let max = window.is_maximized();
     s.is_maximized = max;
-    if !max && !st.mini_mode && !st.fullscreen {
+    if !max && !window.is_minimized() && !st.mini_mode && !st.fullscreen {
         if let Ok(pos) = window.outer_position() {
-            s.window_x = Some(pos.x);
-            s.window_y = Some(pos.y);
+            if (-10000..=30000).contains(&pos.x) && (-10000..=30000).contains(&pos.y) {
+                s.window_x = Some(pos.x);
+                s.window_y = Some(pos.y);
+            }
         }
         let size = window.inner_size();
         let scale = window.scale_factor().max(1.0);
@@ -395,6 +432,7 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
     let prev_item = MenuItem::new("Previous", true, None);
     let lyrics_item = MenuItem::new("Toggle Lyrics (Alt+L)", true, None);
     let page_item = MenuItem::new("Open Lyrics Page", true, None);
+    let wave_item = MenuItem::new("Open My Wave (Моя волна)", true, None);
     let theme_sub = Submenu::new("Theme", true);
     let mut theme_ids = Vec::new();
     for theme in themes::THEMES {
@@ -419,6 +457,7 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
     let _ = tray_menu.append(&prev_item);
     let _ = tray_menu.append(&lyrics_item);
     let _ = tray_menu.append(&page_item);
+    let _ = tray_menu.append(&wave_item);
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
     let _ = tray_menu.append(&theme_sub);
     let _ = tray_menu.append(&pin_item);
@@ -433,6 +472,7 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
     let prev_id = prev_item.id().clone();
     let lyrics_id = lyrics_item.id().clone();
     let page_id = page_item.id().clone();
+    let wave_id = wave_item.id().clone();
     let pin_id = pin_item.id().clone();
     let dpi_bypass_id = dpi_bypass_item.id().clone();
     let close_to_tray_id = close_to_tray_item.id().clone();
@@ -463,6 +503,7 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
         prev_id,
         lyrics_id,
         page_id,
+        wave_id,
         pin_id,
         dpi_bypass_id,
         close_to_tray_id,
@@ -498,11 +539,13 @@ struct SettingsMenuEntries {
     clean_id: MenuId,
     close_to_tray_id: MenuId,
     lyrics_page_id: MenuId,
+    wave_id: MenuId,
     lyrics_lrclib_id: MenuId,
     lyrics_yandex_id: MenuId,
     prefer_hq_id: MenuId,
     dpi_enabled_id: MenuId,
     doh_enabled_id: MenuId,
+    auto_unlock_id: MenuId,
     dpi_mode_ids: Vec<(MenuId, &'static str)>,
     scope_sc_id: MenuId,
     scope_all_id: MenuId,
@@ -543,6 +586,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
 
     let lyrics_sub = Submenu::new("Lyrics", true);
     let lyrics_page_item = MenuItem::new("Open Lyrics Page", true, None);
+    let wave_item = MenuItem::new("Open My Wave (Моя волна)", true, None);
     let is_yandex = st.settings.lyrics_provider.eq_ignore_ascii_case("yandex");
     let lrclib_item = CheckMenuItem::new("LRCLIB (Default, Yandex fallback)", true, !is_yandex, None);
     let yandex_item = CheckMenuItem::new("Yandex Music (LRCLIB fallback)", true, is_yandex, None);
@@ -571,6 +615,12 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         st.settings.doh_enabled,
         None,
     );
+    let auto_unlock_item = CheckMenuItem::new(
+        "Auto-Unlock All Regions",
+        true,
+        st.settings.auto_region_unlock,
+        None,
+    );
     let cur_mode = settings::normalize_dpi_bypass_mode(&st.settings.dpi_bypass_mode);
     let dpi_modes = [
         (bypass::BypassMode::Auto.as_str(), "Mode: Auto (Recommended)"),
@@ -581,6 +631,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
     ];
     let _ = network_sub.append(&dpi_enabled_item);
     let _ = network_sub.append(&doh_enabled_item);
+    let _ = network_sub.append(&auto_unlock_item);
     let _ = network_sub.append(&PredefinedMenuItem::separator());
     let mut dpi_mode_ids = Vec::with_capacity(dpi_modes.len());
     for (mode_key, label) in dpi_modes {
@@ -615,6 +666,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
     let _ = menu.append(&pin_item);
     let _ = menu.append(&clean_item);
     let _ = menu.append(&tray_item);
+    let _ = menu.append(&wave_item);
     let _ = menu.append(&lyrics_sub);
     let _ = menu.append(&prefer_hq_item);
     let _ = menu.append(&network_sub);
@@ -638,11 +690,13 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         clean_id: clean_item.id().clone(),
         close_to_tray_id: tray_item.id().clone(),
         lyrics_page_id: lyrics_page_item.id().clone(),
+        wave_id: wave_item.id().clone(),
         lyrics_lrclib_id: lrclib_item.id().clone(),
         lyrics_yandex_id: yandex_item.id().clone(),
         prefer_hq_id: prefer_hq_item.id().clone(),
         dpi_enabled_id: dpi_enabled_item.id().clone(),
         doh_enabled_id: doh_enabled_item.id().clone(),
+        auto_unlock_id: auto_unlock_item.id().clone(),
         dpi_mode_ids,
         scope_sc_id: scope_sc_item.id().clone(),
         scope_all_id: scope_all_item.id().clone(),
@@ -818,6 +872,13 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
         Nav { action: String },
         #[serde(rename = "openRegionSettings")]
         OpenRegionSettings,
+        #[serde(rename = "setTheme")]
+        SetTheme {
+            #[serde(alias = "themeId", alias = "theme_id", alias = "id")]
+            theme_id: String,
+        },
+        #[serde(rename = "openMyWave")]
+        OpenMyWave,
     }
 
     if let Ok(m) = serde_json::from_str::<Msg>(body) {
@@ -839,6 +900,8 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
             Msg::Shortcut { name } => Some(UserEvent::Shortcut(name)),
             Msg::Nav { action } => Some(UserEvent::Nav(action)),
             Msg::OpenRegionSettings => Some(UserEvent::OpenRegionSettings),
+            Msg::SetTheme { theme_id } => Some(UserEvent::SetTheme(theme_id)),
+            Msg::OpenMyWave => Some(UserEvent::OpenMyWave),
         }
     } else {
         None
@@ -853,7 +916,7 @@ fn handle_shortcut(
     st: &mut AppState,
     _tray_state: &Option<TrayState>,
     pipe_stop: &Arc<AtomicBool>,
-    bypass_proxy: &Option<bypass::BypassProxy>,
+    bypass_proxy: &Option<Arc<bypass::BypassProxy>>,
     control_flow: &mut ControlFlow,
 ) {
     match name {
@@ -874,6 +937,9 @@ fn handle_shortcut(
         }
         "open_lyrics_page" | "openLyricsPage" => {
             let _ = content_wv.evaluate_script("window.__scLyricsOpenPage&&window.__scLyricsOpenPage();");
+        }
+        "open_my_wave" | "openMyWave" => {
+            let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
         }
         "zoom_in" | "zoomIn" => {
             adjust_zoom(content_wv, st, 0.1);
@@ -971,7 +1037,9 @@ fn main() {
         }));
 
     if let (Some(x), Some(y)) = (st.settings.window_x, st.settings.window_y) {
-        wb = wb.with_position(PhysicalPosition::new(x, y));
+        if (-10000..=30000).contains(&x) && (-10000..=30000).contains(&y) {
+            wb = wb.with_position(PhysicalPosition::new(x, y));
+        }
     }
     if let Some(icon) = load_window_icon() {
         wb = wb.with_window_icon(Some(icon));
@@ -991,9 +1059,10 @@ fn main() {
     let bounds = toolbar::compute_webview_bounds(win_size.width, win_size.height, scale, toolbar_visible);
 
     let mut web_context = WebContext::new(Some(settings::AppSettings::webview_data_folder()));
+    let mut toolbar_context = WebContext::new(Some(settings::AppSettings::webview_toolbar_data_folder()));
 
     let p_tb = proxy.clone();
-    let toolbar_wv = WebViewBuilder::new()
+    let toolbar_wv = WebViewBuilder::new_with_web_context(&mut toolbar_context)
         .with_html(toolbar::TOOLBAR_HTML)
         .with_bounds(bounds.toolbar)
         .with_visible(bounds.show_toolbar)
@@ -1020,8 +1089,17 @@ fn main() {
     );
     let hq_script = build_audio_quality_script(st.settings.prefer_hq_audio);
 
-    let bypass_proxy =
-        bypass::BypassProxy::start(bypass::BypassConfig::from_settings(&st.settings)).ok();
+    let bypass_proxy = bypass::BypassProxy::start(bypass::BypassConfig::from_settings(&st.settings))
+        .ok()
+        .map(Arc::new);
+
+    if st.settings.custom_proxy.is_empty() && st.settings.auto_region_unlock {
+        if let Some(bp_bg) = bypass_proxy.as_ref().map(Arc::clone) {
+            std::thread::spawn(move || {
+                let _ = bp_bg.auto_detect_and_apply_on_startup();
+            });
+        }
+    }
 
     let p_lyrics = proxy.clone();
     let p_content = proxy.clone();
@@ -1041,9 +1119,10 @@ fn main() {
             } else {
                 let p_bg = p_lyrics.clone();
                 std::thread::spawn(move || {
-                    let is_save = body.contains("\"saveSettings\"");
+                    let reload_settings =
+                        body.contains("\"saveSettings\"") || body.contains("\"autoUnlockRegion\"");
                     if let Some(resp) = lyrics::handle_request(&body) {
-                        if is_save {
+                        if reload_settings {
                             let _ = p_bg.send_event(UserEvent::SettingsUpdated);
                         }
                         let _ = p_bg.send_event(UserEvent::Lyrics(resp));
@@ -1187,6 +1266,7 @@ fn main() {
                     st.settings.prefer_hq_audio = loaded.prefer_hq_audio;
                     st.settings.custom_proxy = loaded.custom_proxy;
                     st.settings.proxy_scope = loaded.proxy_scope;
+                    st.settings.auto_region_unlock = loaded.auto_region_unlock;
                     if let Some(bp) = &bypass_proxy {
                         bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
                     }
@@ -1194,6 +1274,13 @@ fn main() {
                 UserEvent::OpenRegionSettings => {
                     show_and_focus(&window);
                     let _ = content_wv.evaluate_script("window.__scOpenRegionSettings&&window.__scOpenRegionSettings();");
+                }
+                UserEvent::SetTheme(theme_id) => {
+                    handle_theme_selection(&window, &toolbar_wv, &content_wv, &mut st, &theme_id);
+                }
+                UserEvent::OpenMyWave => {
+                    show_and_focus(&window);
+                    let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
                 }
                 UserEvent::Shortcut(name) => {
                     handle_shortcut(
@@ -1256,6 +1343,9 @@ fn main() {
                             let _ = content_wv.evaluate_script("window.__scToggleLyrics&&window.__scToggleLyrics();");
                         } else if ev.id == tray.page_id {
                             let _ = content_wv.evaluate_script("window.__scLyricsOpenPage&&window.__scLyricsOpenPage();");
+                        } else if ev.id == tray.wave_id {
+                            show_and_focus(&window);
+                            let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
                         } else if ev.id == tray.pin_id {
                             st.settings.always_on_top = !st.settings.always_on_top;
                             window.set_always_on_top(st.settings.always_on_top);
@@ -1338,6 +1428,8 @@ fn main() {
                             }
                         } else if ev.id == se.lyrics_page_id {
                             let _ = content_wv.evaluate_script("window.__scLyricsOpenPage&&window.__scLyricsOpenPage();");
+                        } else if ev.id == se.wave_id {
+                            let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
                         } else if ev.id == se.lyrics_lrclib_id {
                             st.settings.lyrics_provider = "lrclib".to_string();
                             st.settings.save();
@@ -1363,6 +1455,16 @@ fn main() {
                             st.settings.save();
                             if let Some(bp) = &bypass_proxy {
                                 bp.update_config(bypass::BypassConfig::from_settings(&st.settings));
+                            }
+                        } else if ev.id == se.auto_unlock_id {
+                            st.settings.auto_region_unlock = !st.settings.auto_region_unlock;
+                            st.settings.save();
+                            if st.settings.auto_region_unlock && st.settings.custom_proxy.is_empty() {
+                                if let Some(bp_bg) = bypass_proxy.as_ref().map(Arc::clone) {
+                                    std::thread::spawn(move || {
+                                        let _ = bp_bg.auto_detect_and_apply_on_startup();
+                                    });
+                                }
                             }
                         } else if ev.id == se.scope_sc_id {
                             st.settings.proxy_scope = "soundcloud".to_string();
@@ -1463,6 +1565,9 @@ fn main() {
                     }
                     toolbar::ToolbarAction::OpenLyricsPage => {
                         let _ = content_wv.evaluate_script("window.__scLyricsOpenPage&&window.__scLyricsOpenPage();");
+                    }
+                    toolbar::ToolbarAction::OpenMyWave => {
+                        let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
                     }
                     toolbar::ToolbarAction::ShowThemeMenu { x, y } => {
                         let (menu, ids) = build_theme_menu(st.theme.id);
@@ -1598,6 +1703,18 @@ mod tests {
         match parse_content_ipc(n_msg) {
             Some(UserEvent::Nav(act)) => assert_eq!(act, "home"),
             _ => panic!("Expected Nav"),
+        }
+
+        let th_msg = r#"{"type":"setTheme","themeId":"retro"}"#;
+        match parse_content_ipc(th_msg) {
+            Some(UserEvent::SetTheme(id)) => assert_eq!(id, "retro"),
+            _ => panic!("Expected SetTheme"),
+        }
+
+        let w_msg = r#"{"type":"openMyWave"}"#;
+        match parse_content_ipc(w_msg) {
+            Some(UserEvent::OpenMyWave) => {}
+            _ => panic!("Expected OpenMyWave"),
         }
 
         assert!(parse_content_ipc("invalid json").is_none());

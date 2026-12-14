@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -144,16 +144,345 @@ const LOCAL_PROXY_CANDIDATES: &[(&str, &str, u16)] = &[
     ("socks5://127.0.0.1:9150", "Tor Browser (9150)", 9150),
 ];
 
-pub fn auto_detect_local_proxy() -> Option<(String, &'static str)> {
+const FOREIGN_PROXY_FEEDS: &[(&str, bool)] = &[
+    ("https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=2500&country=NL,DE,US,FI,PL,GB,SE&ssl=all&anonymity=elite,anonymous", false),
+    ("https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=2500&country=NL,DE,US,FI,PL,GB,SE&ssl=yes&anonymity=elite,anonymous", true),
+    ("https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/DE/data.txt", false),
+    ("https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/NL/data.txt", false),
+    ("https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/US/data.txt", false),
+    ("https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/FI/data.txt", false),
+];
+
+pub fn is_unrestricted_country(code: &str) -> bool {
+    !matches!(
+        code.trim().to_ascii_uppercase().as_str(),
+        "RU" | "BY" | "CN" | "IR" | "KP"
+    )
+}
+
+fn check_exit_region_via_proxy_timeout(
+    proxy_url: &str,
+    timeout: Duration,
+) -> Result<(String, bool), String> {
+    struct BridgeWake(u16);
+    impl Drop for BridgeWake {
+        fn drop(&mut self) {
+            let addr = SocketAddr::from(([127, 0, 0, 1], self.0));
+            let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(40));
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Local bridge bind error: {}", e))?;
+    let bridge_port = listener
+        .local_addr()
+        .map_err(|e| format!("Local bridge addr error: {}", e))?
+        .port();
+    let _wake = BridgeWake(bridge_port);
+
+    let proxy_owned = proxy_url.to_string();
+    let bridge_thread = thread::Builder::new()
+        .name("aurawave-proxy-check".to_string())
+        .spawn(move || {
+            let Ok((mut client, _)) = listener.accept() else {
+                return;
+            };
+            let _ = client.set_nodelay(true);
+            let _ = client.set_read_timeout(Some(timeout));
+            let _ = client.set_write_timeout(Some(timeout));
+            let Ok((hdr_bytes, leftover)) = read_http_header(&mut client) else {
+                return;
+            };
+            let Ok(hdr_str) = std::str::from_utf8(&hdr_bytes) else {
+                return;
+            };
+            let first_line = hdr_str.lines().next().unwrap_or("").trim_end_matches('\r');
+            let mut parts = first_line.split_whitespace();
+            let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+                let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                return;
+            };
+            if !method.eq_ignore_ascii_case("CONNECT") {
+                let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n");
+                return;
+            }
+            let Some((host, port)) = parse_host_port(target, 443) else {
+                let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                return;
+            };
+            let Ok(mut upstream) =
+                connect_via_custom_proxy_with_timeout(&proxy_owned, &host, port, timeout)
+            else {
+                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n");
+                return;
+            };
+            if client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .is_err()
+            {
+                return;
+            }
+            let _ = client.flush();
+            if !leftover.is_empty() && upstream.write_all(&leftover).is_err() {
+                return;
+            }
+            let _ = client.set_read_timeout(None);
+            let _ = client.set_write_timeout(None);
+            relay(client, upstream);
+        })
+        .map_err(|e| format!("Bridge spawn error: {}", e))?;
+
+    let proxy = ureq::Proxy::new(&format!("http://127.0.0.1:{}", bridge_port))
+        .map_err(|e| format!("Proxy URL error: {}", e))?;
+    let agent = ureq::AgentBuilder::new()
+        .proxy(proxy)
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .timeout(timeout + Duration::from_secs(1))
+        .build();
+    let res = agent
+        .get("https://1.1.1.1/cdn-cgi/trace")
+        .call()
+        .map_err(|e| format!("Network error: {}", e))
+        .and_then(|resp| {
+            resp.into_string()
+                .map_err(|e| format!("Read error: {}", e))
+        })
+        .and_then(|body| {
+            let code = parse_cdn_trace_country(&body)
+                .ok_or_else(|| "Country code not found in trace".to_string())?;
+            let unrestricted = is_unrestricted_country(&code);
+            Ok((code, unrestricted))
+        });
+    drop(_wake);
+    let _ = bridge_thread.join();
+    res
+}
+
+pub fn auto_detect_unrestricted_local_proxy() -> Option<(String, String, &'static str)> {
     let timeout = Duration::from_millis(180);
+    let mut open_candidates = Vec::new();
     for &(url, label, port) in LOCAL_PROXY_CANDIDATES {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         if let Ok(stream) = TcpStream::connect_timeout(&addr, timeout) {
             drop(stream);
-            return Some((url.to_string(), label));
+            open_candidates.push((url, label));
+        }
+    }
+    for (url, label) in open_candidates {
+        if let Ok((country, true)) =
+            check_exit_region_via_proxy_timeout(url, Duration::from_millis(2000))
+        {
+            return Some((url.to_string(), country, label));
         }
     }
     None
+}
+
+pub fn auto_detect_local_proxy() -> Option<(String, &'static str)> {
+    let timeout = Duration::from_millis(180);
+    let mut open_candidates = Vec::new();
+    for &(url, label, port) in LOCAL_PROXY_CANDIDATES {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        if let Ok(stream) = TcpStream::connect_timeout(&addr, timeout) {
+            drop(stream);
+            open_candidates.push((url, label));
+        }
+    }
+    if open_candidates.is_empty() {
+        return None;
+    }
+    for &(url, label) in &open_candidates {
+        if let Ok((_, true)) = check_exit_region_via_proxy_timeout(url, Duration::from_millis(1500))
+        {
+            return Some((url.to_string(), label));
+        }
+    }
+    for &(url, label) in &open_candidates {
+        if connect_via_custom_proxy_with_timeout(url, "1.1.1.1", 443, Duration::from_millis(800))
+            .is_ok()
+        {
+            return Some((url.to_string(), label));
+        }
+    }
+    open_candidates
+        .first()
+        .map(|&(url, label)| (url.to_string(), label))
+}
+
+fn normalize_proxy_candidate_with_default(line: &str, default_http: bool) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let normalized = if lower.starts_with("socks5://")
+        || lower.starts_with("socks5h://")
+        || lower.starts_with("http://")
+    {
+        trimmed.to_string()
+    } else if trimmed.contains("://") {
+        return None;
+    } else if trimmed.parse::<SocketAddr>().is_ok() {
+        format!("{}://{}", if default_http { "http" } else { "socks5" }, trimmed)
+    } else {
+        return None;
+    };
+
+    let parsed = parse_custom_proxy_url(&normalized).ok()?;
+    if parsed.auth.is_some() || parsed.port == 0 {
+        return None;
+    }
+    let ip: IpAddr = strip_ip_brackets(&parsed.host).parse().ok()?;
+    if ip.is_loopback() || ip.is_unspecified() {
+        return None;
+    }
+    let scheme = if parsed.is_socks5 { "socks5" } else { "http" };
+    Some(format!("{}://{}:{}", scheme, ip, parsed.port))
+}
+
+fn normalize_proxy_candidate(line: &str) -> Option<String> {
+    normalize_proxy_candidate_with_default(line, false)
+}
+
+fn parse_proxy_candidates_with_default(
+    body: &str,
+    default_http: bool,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    for line in body.lines() {
+        if let Some(norm) = normalize_proxy_candidate_with_default(line, default_http) {
+            if seen.insert(norm.clone()) {
+                out.push(norm);
+            }
+        }
+    }
+}
+
+fn parse_proxy_candidates(body: &str, out: &mut Vec<String>, seen: &mut HashSet<String>) {
+    parse_proxy_candidates_with_default(body, false, out, seen);
+}
+
+fn probe_single_foreign_proxy(proxy_url: &str, stop: &AtomicBool) -> Option<(String, String)> {
+    if stop.load(Ordering::Acquire) {
+        return None;
+    }
+    connect_via_custom_proxy_with_timeout(
+        proxy_url,
+        "api-v2.soundcloud.com",
+        443,
+        Duration::from_millis(1800),
+    )
+    .ok()?;
+    if stop.load(Ordering::Acquire) {
+        return None;
+    }
+    let (country, unrestricted) =
+        check_exit_region_via_proxy_timeout(proxy_url, Duration::from_millis(2400)).ok()?;
+    if unrestricted {
+        Some((proxy_url.to_string(), country))
+    } else {
+        None
+    }
+}
+
+pub fn probe_foreign_proxies() -> Result<(String, String), String> {
+    let mut feed_handles = Vec::with_capacity(FOREIGN_PROXY_FEEDS.len());
+    for &(url, default_http) in FOREIGN_PROXY_FEEDS {
+        let u = url.to_string();
+        feed_handles.push(thread::spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(3))
+                .timeout_read(Duration::from_secs(4))
+                .timeout(Duration::from_secs(5))
+                .build();
+            let direct = agent
+                .get(&u)
+                .set("User-Agent", "AuraWave/1.0")
+                .call()
+                .ok()
+                .and_then(|r| r.into_string().ok());
+            if let Some(body) = direct {
+                return Some((body, default_http));
+            }
+            if let Some(local_proxy) = active_proxy_url() {
+                if let Ok(px) = ureq::Proxy::new(&local_proxy) {
+                    let proxied = ureq::AgentBuilder::new()
+                        .proxy(px)
+                        .timeout_connect(Duration::from_secs(3))
+                        .timeout_read(Duration::from_secs(4))
+                        .timeout(Duration::from_secs(5))
+                        .build();
+                    return proxied
+                        .get(&u)
+                        .set("User-Agent", "AuraWave/1.0")
+                        .call()
+                        .ok()
+                        .and_then(|r| r.into_string().ok())
+                        .map(|body| (body, default_http));
+                }
+            }
+            None
+        }));
+    }
+
+    let mut per_feed = Vec::new();
+    for handle in feed_handles {
+        if let Ok(Some((body, default_http))) = handle.join() {
+            let mut list = Vec::new();
+            let mut local_seen = HashSet::new();
+            parse_proxy_candidates_with_default(&body, default_http, &mut list, &mut local_seen);
+            if !list.is_empty() {
+                per_feed.push(list);
+            }
+        }
+    }
+
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    let max_len = per_feed.iter().map(|v| v.len()).max().unwrap_or(0);
+    for idx in 0..max_len {
+        for feed in &per_feed {
+            if let Some(cand) = feed.get(idx) {
+                if seen.insert(cand.clone()) {
+                    candidates.push(cand.clone());
+                }
+            }
+        }
+        if candidates.len() >= 60 {
+            break;
+        }
+    }
+
+    if candidates.is_empty() {
+        return Err("Failed to fetch foreign proxy candidates".to_string());
+    }
+
+    for batch in candidates.chunks(30).take(2) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<Option<(String, String)>>();
+        for cand in batch {
+            let tx_c = tx.clone();
+            let stop_c = stop.clone();
+            let proxy_url = cand.clone();
+            let _ = thread::Builder::new()
+                .name("aurawave-proxy-probe".to_string())
+                .spawn(move || {
+                    let res = probe_single_foreign_proxy(&proxy_url, &stop_c);
+                    let _ = tx_c.send(res);
+                });
+        }
+        drop(tx);
+        for res in rx.iter() {
+            if let Some((proxy_url, country)) = res {
+                stop.store(true, Ordering::Release);
+                return Ok((proxy_url, country));
+            }
+        }
+    }
+
+    Err("No reachable foreign proxy node found".to_string())
 }
 
 pub fn parse_cdn_trace_country(body: &str) -> Option<String> {
@@ -187,7 +516,7 @@ pub fn check_exit_region() -> Result<(String, bool), String> {
         .map_err(|e| format!("Read error: {}", e))?;
     let code = parse_cdn_trace_country(&body)
         .ok_or_else(|| "Country code not found in trace".to_string())?;
-    let unrestricted = !matches!(code.as_str(), "RU" | "BY" | "CN" | "IR" | "KP");
+    let unrestricted = is_unrestricted_country(&code);
     Ok((code, unrestricted))
 }
 
@@ -290,6 +619,43 @@ impl BypassProxy {
 
     pub fn http_proxy_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port())
+    }
+
+    pub fn current_custom_proxy(&self) -> String {
+        self.ctx
+            .config
+            .read()
+            .map(|g| g.custom_proxy.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn auto_detect_and_apply_on_startup(&self) -> Option<(String, String)> {
+        let should_scan = self
+            .ctx
+            .config
+            .read()
+            .map(|g| g.enabled && g.custom_proxy.is_empty())
+            .unwrap_or(false);
+        if !should_scan {
+            return None;
+        }
+        // Only auto-apply fast local proxies (WARP/v2rayN/Clash) at startup;
+        // public foreign proxies can stall a-v2.sndcdn.com JS bundles and are used on-demand for geo-unlock.
+        let detected = auto_detect_unrestricted_local_proxy().map(|(url, country, _label)| (url, country));
+        let (url, country) = detected?;
+        let mut applied = false;
+        if let Ok(mut guard) = self.ctx.config.write() {
+            if guard.enabled && guard.custom_proxy.is_empty() {
+                guard.custom_proxy = url.clone();
+                BYPASS_ENABLED.store(guard.is_active_for_external(), Ordering::Release);
+                applied = true;
+            }
+        }
+        if applied {
+            Some((url, country))
+        } else {
+            None
+        }
     }
 
     pub fn update_config(&self, cfg: BypassConfig) {
@@ -825,11 +1191,20 @@ pub fn connect_via_custom_proxy(
     target_host: &str,
     target_port: u16,
 ) -> io::Result<TcpStream> {
+    connect_via_custom_proxy_with_timeout(proxy_url, target_host, target_port, CONNECT_TIMEOUT)
+}
+
+fn connect_via_custom_proxy_with_timeout(
+    proxy_url: &str,
+    target_host: &str,
+    target_port: u16,
+    timeout: Duration,
+) -> io::Result<TcpStream> {
     let parsed = parse_custom_proxy_url(proxy_url)?;
-    let mut stream = connect_tcp_with_timeout(&parsed.host, parsed.port, CONNECT_TIMEOUT)?;
+    let mut stream = connect_tcp_with_timeout(&parsed.host, parsed.port, timeout)?;
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
 
     if parsed.is_socks5 {
         // Greeting: version 5, 1 or 2 auth methods
@@ -1901,5 +2276,55 @@ mod tests {
         let trace = "fl=123f45\nh=1.1.1.1\nip=1.2.3.4\nts=1700000\nloc=DE\ntls=TLSv1.3\n";
         assert_eq!(parse_cdn_trace_country(trace), Some("DE".to_string()));
         assert_eq!(parse_cdn_trace_country("loc=invalid\n"), None);
+        assert!(is_unrestricted_country("DE"));
+        assert!(is_unrestricted_country("NL"));
+        assert!(!is_unrestricted_country("RU"));
+        assert!(!is_unrestricted_country("ru"));
+        assert!(!is_unrestricted_country("BY"));
+    }
+
+    #[test]
+    fn foreign_proxy_candidate_parsing_and_startup_guard() {
+        assert_eq!(
+            normalize_proxy_candidate("198.51.100.10:1080"),
+            Some("socks5://198.51.100.10:1080".to_string())
+        );
+        assert_eq!(
+            normalize_proxy_candidate("http://203.0.113.5:8080"),
+            Some("http://203.0.113.5:8080".to_string())
+        );
+        assert_eq!(normalize_proxy_candidate("socks4://203.0.113.5:1080"), None);
+        assert_eq!(normalize_proxy_candidate("127.0.0.1:10808"), None);
+        assert_eq!(normalize_proxy_candidate("# comment"), None);
+
+        let mut list = Vec::new();
+        let mut seen = HashSet::new();
+        parse_proxy_candidates(
+            "198.51.100.1:1080\nsocks5://198.51.100.1:1080\nsocks4://198.51.100.2:1080\nhttp://203.0.113.7:3128\n",
+            &mut list,
+            &mut seen,
+        );
+        assert_eq!(
+            list,
+            vec![
+                "socks5://198.51.100.1:1080".to_string(),
+                "http://203.0.113.7:3128".to_string(),
+            ]
+        );
+
+        let proxy = BypassProxy::start(BypassConfig {
+            enabled: true,
+            mode: BypassMode::Auto,
+            doh_enabled: false,
+            custom_proxy: "socks5://198.51.100.9:1080".to_string(),
+            proxy_scope: "soundcloud".to_string(),
+        })
+        .unwrap();
+        assert_eq!(
+            proxy.current_custom_proxy(),
+            "socks5://198.51.100.9:1080"
+        );
+        assert!(proxy.auto_detect_and_apply_on_startup().is_none());
+        proxy.shutdown();
     }
 }
