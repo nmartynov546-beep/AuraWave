@@ -1417,6 +1417,12 @@
   };
 
   function doTogglePlay() {
+    if (detectPlaying()) {
+      window.__awUserPaused = true;
+    } else {
+      window.__awUserPaused = false;
+      window.__awLastUserPlayIntentTs = Date.now();
+    }
     const es = window.__scEngineState;
     if (es && es.active && window.__scSmartEngine) {
       window.__scSmartEngine.togglePlay();

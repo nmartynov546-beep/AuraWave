@@ -282,7 +282,7 @@
             el.__awCorsRetried = true;
             el.__awAutoCors = false;
             try {
-              const wasPlaying = !el.paused;
+              const wasPlaying = !el.paused && !window.__awUserPaused;
               el.removeAttribute('crossorigin');
               el.crossOrigin = null;
               el.src = curSrc;
@@ -354,6 +354,7 @@
 
   window.__awPauseAllExcept = function (keepEl) {
     try {
+      window.__awInternalPauseUntil = Math.max(window.__awInternalPauseUntil || 0, Date.now() + 500);
       activeMedia.forEach(el => {
         if (el && el !== keepEl && !el.paused) {
           try { el.pause(); } catch (_) {}
@@ -418,6 +419,13 @@
 
   const origPlay = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () {
+    const now = Date.now();
+    const recentPlayIntent = (now - (window.__awLastUserPlayIntentTs || 0)) < 2000;
+    if (window.__awUserPaused && !document.hasFocus() && !recentPlayIntent) {
+      try { if (!this.paused) this.pause(); } catch (_) {}
+      return Promise.resolve();
+    }
+    window.__awUserPaused = false;
     window.__awPauseAllExcept(this);
     if (this && this.id !== 'aw-engine-audio' && window.__scEngineState && window.__scEngineState.active) {
       window.__scEngineState.active = false;
@@ -458,6 +466,7 @@
   }
 
   function pausePlayback() {
+    window.__awUserPaused = true;
     let pausedAny = false;
     activeMedia.forEach(el => {
       try {

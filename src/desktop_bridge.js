@@ -2,6 +2,127 @@
   if (window.top !== window || window.__auraWaveBridgeInit) return;
   window.__auraWaveBridgeInit = true;
 
+  window.__awUserPaused = false;
+  window.__awLastUserPlayIntentTs = 0;
+  window.__awInternalPauseUntil = 0;
+
+  function isNativeScPlaying() {
+    const pb = document.querySelector('.playControls__play, .playControl');
+    return !!pb && (pb.classList.contains('playing') || /pause|пауз|приостанов/i.test(pb.getAttribute('aria-label') || pb.getAttribute('title') || ''));
+  }
+
+  function isAnyPlaybackActive() {
+    const es = window.__scEngineState;
+    if (es && es.active) {
+      const au = document.getElementById('aw-engine-audio');
+      return !!(au && !au.paused && !au.ended) || !!es.playing;
+    }
+    if (isNativeScPlaying()) return true;
+    const medias = document.querySelectorAll('audio,video');
+    for (let i = 0; i < medias.length; i++) {
+      if (medias[i] && !medias[i].paused && !medias[i].ended) return true;
+    }
+    return false;
+  }
+
+  function markUserPlayIntent() {
+    window.__awUserPaused = false;
+    window.__awLastUserPlayIntentTs = Date.now();
+  }
+
+  function markUserPaused() {
+    window.__awUserPaused = true;
+    try {
+      if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
+    } catch (_e) {}
+  }
+
+  function markInternalPause(ms) {
+    window.__awInternalPauseUntil = Math.max(window.__awInternalPauseUntil || 0, Date.now() + (ms || 500));
+  }
+
+  // Guard navigator.mediaSession so OS/SMTC/external media events (e.g. YouTube in Chrome)
+  // never toggle an already-paused track into playing or resume a user-paused track in background.
+  (function installMediaSessionGuard() {
+    try {
+      const ms = navigator.mediaSession;
+      if (!ms || typeof ms.setActionHandler !== 'function' || ms.__awGuardInstalled) return;
+      ms.__awGuardInstalled = true;
+      const origSetHandler = ms.setActionHandler.bind(ms);
+      ms.setActionHandler = function (action, handler) {
+        if (typeof handler !== 'function') {
+          return origSetHandler(action, handler);
+        }
+        if (action === 'pause' || action === 'stop') {
+          return origSetHandler(action, function () {
+            if (!isAnyPlaybackActive()) {
+              try { ms.playbackState = 'paused'; } catch (_e) {}
+              return;
+            }
+            markUserPaused();
+            return handler.apply(this, arguments);
+          });
+        }
+        if (action === 'play') {
+          return origSetHandler(action, function () {
+            const recentIntent = (Date.now() - (window.__awLastUserPlayIntentTs || 0)) < 2000;
+            if (window.__awUserPaused && !document.hasFocus() && !recentIntent) {
+              try { ms.playbackState = 'paused'; } catch (_e) {}
+              return;
+            }
+            markUserPlayIntent();
+            return handler.apply(this, arguments);
+          });
+        }
+        return origSetHandler(action, handler);
+      };
+    } catch (_e) {}
+  })();
+
+  // Track explicit user pause/play gestures in SoundCloud & AuraWave UI
+  document.addEventListener('click', e => {
+    if (!e || !e.isTrusted) return;
+    const tgt = e.target;
+    if (!tgt || !tgt.closest) return;
+    const pauseOrToggle = tgt.closest('.playControls__play, .playControl, .sc-button-pause, .playButton.sc-button-pause, #aw-orb-play, #scl-page-play, #scl-island');
+    if (pauseOrToggle) {
+      const isPauseBtn = pauseOrToggle.classList.contains('playing')
+        || pauseOrToggle.classList.contains('sc-button-pause')
+        || /pause|пауз|приостанов/i.test(pauseOrToggle.getAttribute('aria-label') || pauseOrToggle.getAttribute('title') || '')
+        || ((pauseOrToggle.id === 'aw-orb-play' || pauseOrToggle.id === 'scl-page-play' || pauseOrToggle.id === 'scl-island') && isAnyPlaybackActive());
+      if (isPauseBtn) markUserPaused();
+      else markUserPlayIntent();
+      return;
+    }
+    if (tgt.closest('.playButton, .sc-button-play, .skipControl__next, .skipControl__previous, .queueItemView__playButton, .aw-unlock-btn, #aw-wave-next')) {
+      markUserPlayIntent();
+      markInternalPause(600);
+    }
+  }, true);
+
+  window.addEventListener('keydown', e => {
+    if (!e || !e.isTrusted || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === 'Space' || e.key === ' ' || e.code === 'KeyK') {
+      const tgt = e.target;
+      const tag = tgt && tgt.tagName ? tgt.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (tgt && tgt.isContentEditable)) return;
+      if (isAnyPlaybackActive()) markUserPaused();
+      else markUserPlayIntent();
+    }
+  }, true);
+
+  // Catch mid-track pauses initiated by OS SMTC directly on <audio> without JS action handlers
+  document.addEventListener('pause', e => {
+    const el = e && e.target;
+    if (!(el instanceof HTMLMediaElement)) return;
+    const now = Date.now();
+    if (now < (window.__awInternalPauseUntil || 0)) return;
+    if ((now - (window.__awLastUserPlayIntentTs || 0)) < 800) return;
+    if (!el.ended && el.currentTime > 0 && Number.isFinite(el.duration) && el.duration > 2 && el.currentTime < el.duration - 1.5) {
+      markUserPaused();
+    }
+  }, true);
+
   const STYLE_ID = 'aurawave-mini-style';
   function ensureMiniStyle() {
     if (document.getElementById(STYLE_ID)) return;
@@ -406,6 +527,11 @@
     getTrackState,
     pushState,
     togglePlay() {
+      if (isAnyPlaybackActive()) {
+        markUserPaused();
+      } else {
+        markUserPlayIntent();
+      }
       if (window.__scEngineState && window.__scEngineState.active && window.__scSmartEngine) {
         window.__scSmartEngine.togglePlay();
         setTimeout(() => pushState(true), 80);
@@ -419,6 +545,8 @@
       this.togglePlay();
     },
     next() {
+      markUserPlayIntent();
+      markInternalPause(800);
       if (window.__scEngineState && window.__scEngineState.active && window.__scSmartEngine) {
         window.__scSmartEngine.next();
         setTimeout(() => pushState(true), 120);
@@ -439,6 +567,8 @@
       setTimeout(() => pushState(true), 180);
     },
     prev() {
+      markUserPlayIntent();
+      markInternalPause(800);
       if (window.__scEngineState && window.__scEngineState.active && window.__scSmartEngine) {
         window.__scSmartEngine.prev();
         setTimeout(() => pushState(true), 120);
@@ -970,6 +1100,7 @@
         engineAudio.addEventListener('play', () => {
           if (!engineState.active) return;
           engineState.playing = true;
+          try { if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing'; } catch (_e) {}
           updateWavePlayerUi();
           syncNativePlayerBar();
           pushState(true);
@@ -977,28 +1108,36 @@
         engineAudio.addEventListener('pause', () => {
           if (!engineState.active) return;
           engineState.playing = false;
+          try { if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused'; } catch (_e) {}
           updateWavePlayerUi();
           syncNativePlayerBar();
           pushState(true);
         });
         engineAudio.addEventListener('ended', () => {
-          if (!engineState.active || isSwitchingTrack) return;
+          if (!engineState.active || isSwitchingTrack || window.__awUserPaused) return;
           if (engineState.mode === 'wave') {
             waveNext();
           } else if (engineState.mode === 'shuffle' || smartShuffleEnabled) {
             smartNext();
           } else {
             engineState.playing = false;
+            try { if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused'; } catch (_e) {}
             updateWavePlayerUi();
             pushState(true);
           }
         });
         engineAudio.addEventListener('error', () => {
-          if (isSwitchingTrack || !engineState.active) return;
+          if (isSwitchingTrack || !engineState.active || !engineState.playing || engineAudio.paused || window.__awUserPaused) return;
           if (engineState.mode === 'wave') {
-            setTimeout(() => waveNext(), 600);
+            setTimeout(() => {
+              if (!engineState.active || !engineState.playing || engineAudio.paused || window.__awUserPaused) return;
+              waveNext();
+            }, 600);
           } else if (engineState.mode === 'shuffle') {
-            setTimeout(() => smartNext(), 600);
+            setTimeout(() => {
+              if (!engineState.active || !engineState.playing || engineAudio.paused || window.__awUserPaused) return;
+              smartNext();
+            }, 600);
           }
         });
       }
@@ -1084,6 +1223,7 @@
 
     function pauseNativeSoundCloudAudio() {
       try {
+        markInternalPause(600);
         const pb = document.querySelector('.playControls__play, .playControl');
         const isPlaying = pb && (pb.classList.contains('playing') || /pause|пауз/i.test(pb.getAttribute('aria-label') || pb.getAttribute('title') || ''));
         if (isPlaying && pb) {
@@ -1210,6 +1350,8 @@
       if (!resolved || !resolved.url) return false;
 
       isSwitchingTrack = true;
+      markInternalPause(800);
+      markUserPlayIntent();
       cleanupHlsAndMse();
       try { au.pause(); au.removeAttribute('src'); au.load(); } catch (_e) {}
       syncVolumeFromNativeDom();
@@ -1307,18 +1449,46 @@
           artist: track.artist || 'SoundCloud',
           artwork: track.artwork ? [{ src: track.artwork, sizes: '500x500', type: 'image/jpeg' }] : []
         });
-        navigator.mediaSession.setActionHandler('play', () => { const a = getEngineAudio(); a.play(); });
-        navigator.mediaSession.setActionHandler('pause', () => { const a = getEngineAudio(); a.pause(); });
+        navigator.mediaSession.setActionHandler('play', () => {
+          if (!engineState.active) {
+            if (!isNativeScPlaying()) {
+              const b = document.querySelector('.playControl, .playControls__play');
+              if (b) b.click();
+            }
+            return;
+          }
+          const a = getEngineAudio();
+          if (a.paused) a.play().catch(() => {});
+        });
+        navigator.mediaSession.setActionHandler('pause', () => {
+          if (!engineState.active) {
+            if (isNativeScPlaying()) {
+              const b = document.querySelector('.playControl, .playControls__play');
+              if (b) b.click();
+            }
+            return;
+          }
+          const a = getEngineAudio();
+          if (!a.paused) a.pause();
+        });
         navigator.mediaSession.setActionHandler('nexttrack', () => {
+          if (!engineState.active) {
+            window.__scDesktop.next();
+            return;
+          }
           if (engineState.mode === 'wave') waveNext();
           else smartNext();
         });
         navigator.mediaSession.setActionHandler('previoustrack', () => {
+          if (!engineState.active) {
+            window.__scDesktop.prev();
+            return;
+          }
           if (engineState.mode === 'wave') wavePrev();
           else smartPrev();
         });
         navigator.mediaSession.setActionHandler('seekto', d => {
-          if (d && typeof d.seekTime === 'number') getEngineAudio().currentTime = d.seekTime;
+          if (engineState.active && d && typeof d.seekTime === 'number') getEngineAudio().currentTime = d.seekTime;
         });
       } catch (_e) {}
     }
@@ -1638,12 +1808,14 @@
 
     function stopEngineAudioClean() {
       if (engineState.active) {
+        markInternalPause(600);
         cleanupHlsAndMse();
         const au = getEngineAudio();
         try { au.pause(); au.removeAttribute('src'); au.load(); } catch (_e) {}
         engineState.active = false;
         engineState.mode = 'idle';
         engineState.playing = false;
+        try { if (navigator.mediaSession) navigator.mediaSession.playbackState = 'none'; } catch (_e) {}
         updateWavePlayerUi();
         syncNativePlayerBar();
         pushState(true);
@@ -2689,9 +2861,10 @@
     function toggleWavePlay() {
       if (engineState.active && engineState.mode === 'wave') {
         const au = getEngineAudio();
-        if (au.paused) au.play();
-        else au.pause();
+        if (au.paused) { markUserPlayIntent(); au.play(); }
+        else { markUserPaused(); au.pause(); }
       } else {
+        markUserPlayIntent();
         waveNext(true);
       }
     }
@@ -2754,8 +2927,8 @@
       },
       togglePlay() {
         const au = getEngineAudio();
-        if (au.paused) au.play();
-        else au.pause();
+        if (au.paused) { markUserPlayIntent(); au.play(); }
+        else { markUserPaused(); au.pause(); }
       },
       next() {
         if (engineState.active && engineState.mode === 'wave') return waveNext(true);
