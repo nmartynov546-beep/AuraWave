@@ -120,6 +120,8 @@ pub enum ToolbarAction {
     ToggleLyrics,
     #[serde(rename = "openLyricsPage")]
     OpenLyricsPage,
+    #[serde(rename = "toggleAudioFx")]
+    ToggleAudioFx,
     #[serde(rename = "openMyWave")]
     OpenMyWave,
     #[serde(rename = "showThemeMenu")]

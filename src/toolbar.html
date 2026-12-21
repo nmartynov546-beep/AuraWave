@@ -5,14 +5,14 @@
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
-  --tb-bg:#13131c;
-  --tb-border:#28283a;
-  --tb-text:#f0f0f7;
-  --tb-muted:#9898b0;
+  --tb-bg:#202020;
+  --tb-border:rgba(255,255,255,.08);
+  --tb-text:#f3f3f3;
+  --tb-muted:#a0a0a0;
   --tb-accent:#a855f7;
   --tb-accent-rgb:168,85,247;
-  --tb-hover:#1f1f2e;
-  --tb-down:#2d2d42;
+  --tb-hover:rgba(255,255,255,.08);
+  --tb-down:rgba(255,255,255,.03);
 }
 html,body{
   width:100%;height:38px;overflow:hidden;
@@ -26,95 +26,84 @@ html,body{
   width:100%;height:38px;
   display:flex;align-items:center;
   padding:4px 8px;
-  background:linear-gradient(180deg,rgba(255,255,255,.045) 0%,rgba(255,255,255,0) 100%),var(--tb-bg);
+  background:var(--tb-bg);
   border-bottom:1px solid var(--tb-border);
-  box-shadow:inset 0 -1px 0 rgba(var(--tb-accent-rgb),.14);
   gap:4px;
 }
 .grp{display:flex;align-items:center;gap:3px;flex-shrink:0}
-.sep{width:1px;height:18px;background:var(--tb-border);margin:0 4px;flex-shrink:0;opacity:.85}
+.sep{width:1px;height:18px;background:var(--tb-border);margin:0 4px;flex-shrink:0}
 button.tbtn{
   height:28px;min-width:28px;padding:0 10px;
-  border:1px solid transparent;border-radius:999px;
-  background:rgba(255,255,255,.03);color:var(--tb-text);
-  font:600 11.5px/1 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  border:1px solid transparent;border-radius:5px;
+  background:transparent;color:var(--tb-text);
+  font:500 11.5px/1 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   display:inline-flex;align-items:center;justify-content:center;gap:5px;
   cursor:pointer;white-space:nowrap;
-  transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .18s ease,transform .12s ease;
+  transition:background-color .12s ease,border-color .12s ease,color .12s ease;
 }
 button.tbtn svg{width:14px;height:14px;flex-shrink:0;pointer-events:none}
 button.tbtn:hover{
   background:var(--tb-hover);
-  border-color:rgba(var(--tb-accent-rgb),.32);
+  border-color:transparent;
 }
-button.tbtn:active{background:var(--tb-down);transform:scale(.96)}
+button.tbtn:active{background:var(--tb-down)}
 button.tbtn.dis{color:var(--tb-muted);opacity:.38;cursor:default;background:transparent}
-button.tbtn.dis:hover,button.tbtn.dis:active{background:transparent;border-color:transparent;transform:none}
+button.tbtn.dis:hover,button.tbtn.dis:active{background:transparent;border-color:transparent}
 button.tbtn.act{
   color:var(--tb-accent);
-  background:rgba(var(--tb-accent-rgb),.16);
-  border-color:rgba(var(--tb-accent-rgb),.5);
-  box-shadow:0 0 14px rgba(var(--tb-accent-rgb),.26),inset 0 1px 0 rgba(255,255,255,.12);
+  background:rgba(var(--tb-accent-rgb),.14);
+  border-color:rgba(var(--tb-accent-rgb),.32);
 }
-button.icon{width:28px;padding:0;border-radius:9px}
+button.icon{width:28px;padding:0;border-radius:5px}
 button.tb-play{
-  width:30px;height:28px;padding:0;border-radius:999px;
-  background:rgba(var(--tb-accent-rgb),.16);
-  border-color:rgba(var(--tb-accent-rgb),.38);
+  width:30px;height:28px;padding:0;border-radius:5px;
+  background:rgba(255,255,255,.05);
+  border-color:rgba(255,255,255,.08);
   color:var(--tb-text);
 }
 button.tb-play:hover{
-  background:rgba(var(--tb-accent-rgb),.26);
-  border-color:var(--tb-accent);
-  box-shadow:0 0 14px rgba(var(--tb-accent-rgb),.3);
+  background:var(--tb-hover);
+  border-color:rgba(255,255,255,.12);
 }
+button.tb-play:active{background:var(--tb-down)}
 button.tb-play.act{
   background:var(--tb-accent);
   border-color:var(--tb-accent);
   color:#0c0c12;
-  box-shadow:0 0 16px rgba(var(--tb-accent-rgb),.45);
 }
 button.tb-wave{
   position:relative;overflow:hidden;
-  height:28px;padding:0 11px;border-radius:999px;
-  border:1px solid rgba(var(--tb-accent-rgb),.58);
-  background:linear-gradient(120deg,rgba(var(--tb-accent-rgb),.32),rgba(236,72,153,.24),rgba(34,211,238,.22));
-  background-size:200% 200%;
-  animation:tbWaveFlow 4.2s ease infinite;
+  height:28px;padding:0 10px;border-radius:5px;
+  border:1px solid rgba(var(--tb-accent-rgb),.32);
+  background:rgba(var(--tb-accent-rgb),.12);
   color:var(--tb-text);
-  font-weight:700;
-  box-shadow:0 0 14px rgba(var(--tb-accent-rgb),.24),inset 0 1px 0 rgba(255,255,255,.18);
+  font-weight:600;
 }
 button.tb-wave:hover{
-  border-color:var(--tb-accent);
-  box-shadow:0 0 18px rgba(var(--tb-accent-rgb),.44),inset 0 1px 0 rgba(255,255,255,.26);
-  transform:translateY(-.5px);
+  background:rgba(var(--tb-accent-rgb),.20);
+  border-color:rgba(var(--tb-accent-rgb),.48);
 }
-.tb-wave-dot{
-  width:6px;height:6px;border-radius:50%;
-  background:var(--tb-accent);
-  box-shadow:0 0 8px var(--tb-accent);
-  animation:tbWavePulse 1.8s ease-in-out infinite;
+button.tb-wave:active{
+  background:rgba(var(--tb-accent-rgb),.08);
 }
-@keyframes tbWaveFlow{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
-@keyframes tbWavePulse{0%,100%{transform:scale(.85);opacity:.78}50%{transform:scale(1.22);opacity:1}}
+.tb-wave-dot{display:none}
 .tb-win{display:none!important}
 body.borderless .tb-win{display:inline-flex!important}
 body.borderless #tb-win-sep.tb-win{display:block!important}
 button.tb-close:hover{background:#e81123;border-color:#e81123;color:#fff}
 #tb-track{
-  flex:1;min-width:0;height:26px;padding:0 12px;margin:0 4px;
-  border-radius:999px;
-  background:rgba(255,255,255,.035);
+  flex:1;min-width:0;height:26px;padding:0 10px;margin:0 4px;
+  border-radius:5px;
+  background:rgba(255,255,255,.04);
   border:1px solid rgba(255,255,255,.06);
   color:var(--tb-muted);
-  font:500 11.5px/24px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  font:400 11.5px/24px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   cursor:pointer;text-align:center;
-  transition:color .15s,background-color .15s,border-color .15s;
+  transition:color .12s,background-color .12s,border-color .12s;
 }
-#tb-track:hover{color:var(--tb-text);background:var(--tb-hover);border-color:rgba(var(--tb-accent-rgb),.28)}
-#tb-track.copied{color:var(--tb-accent);font-weight:700;border-color:rgba(var(--tb-accent-rgb),.5)}
+#tb-track:hover{color:var(--tb-text);background:var(--tb-hover);border-color:rgba(255,255,255,.10)}
+#tb-track.copied{color:var(--tb-accent);font-weight:600;border-color:rgba(var(--tb-accent-rgb),.4)}
 @media (max-width:780px){
   .tb-quick,#tb-sep-left{display:none}
 }
@@ -163,6 +152,10 @@ button.tb-close:hover{background:#e81123;border-color:#e81123;color:#fff}
     <button id="tb-lyrics" class="tbtn" title="Lyrics Page (Right-click: Mini Panel)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
       <span class="tb-lbl">Lyrics</span>
+    </button>
+    <button id="tb-fx" class="tbtn" title="Audio Studio: 10-band EQ, Booster 300%, Visualizer, Sleep Timer (Ctrl+E)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+      <span class="tb-lbl">FX</span>
     </button>
     <button id="tb-theme" class="tbtn" title="Выбор стиля: Retro, Snoop Dogg, Моя волна, AuraWave...">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/></svg>
@@ -239,6 +232,7 @@ button.tb-close:hover{background:#e81123;border-color:#e81123;color:#fff}
     e.preventDefault();
     post({ action: 'toggleLyrics' });
   });
+  $('tb-fx').onclick = () => post({ action: 'toggleAudioFx' });
 
   $('tb-theme').onclick = () => {
     const r = $('tb-theme').getBoundingClientRect();

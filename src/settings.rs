@@ -29,9 +29,17 @@ pub struct AppSettings {
     pub borderless: bool,
     #[serde(default = "default_auto_unlock")]
     pub auto_region_unlock: bool,
+    #[serde(default = "default_true")]
+    pub discord_rpc_enabled: bool,
+    #[serde(default = "default_true")]
+    pub global_hotkeys_enabled: bool,
 }
 
 fn default_auto_unlock() -> bool {
+    true
+}
+
+fn default_true() -> bool {
     true
 }
 
@@ -61,6 +69,8 @@ impl Default for AppSettings {
             proxy_scope: "soundcloud".to_string(),
             borderless: false,
             auto_region_unlock: true,
+            discord_rpc_enabled: true,
+            global_hotkeys_enabled: true,
         }
     }
 }

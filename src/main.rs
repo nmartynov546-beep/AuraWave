@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod adblock;
+mod audio_fx;
 mod bypass;
+mod discord_rpc;
 mod ipc_instance;
 mod lyrics;
 mod settings;
@@ -49,6 +51,7 @@ pub enum UserEvent {
         playing: bool,
         title: String,
         artist: String,
+        artwork_url: String,
         track_url: String,
         page_url: String,
     },
@@ -56,6 +59,7 @@ pub enum UserEvent {
         open: bool,
         page_open: bool,
     },
+    GlobalHotkey(i32),
     Shortcut(String),
     Nav(String),
 }
@@ -207,7 +211,12 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
         ".header,.header__inner{backdrop-filter:blur(18px) saturate(1.4)!important;-webkit-backdrop-filter:blur(18px) saturate(1.4)!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),.82)!important;border-bottom:1px solid var(--sc-border)!important;}",
         ".playableTile,.audibleTile{border-radius:14px!important;padding:8px!important;transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .22s ease,border-color .22s ease!important;border:1px solid transparent!important;}",
         ".playableTile:hover,.audibleTile:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(0,0,0,.28),0 0 0 1px rgba(var(--sc-accent-rgb,168,85,247),.28)!important;}",
-        ".playableTile__artwork,.audibleTile__artwork,.sound__coverArt,.soundBadge__avatar,.image__full{border-radius:10px!important;}",
+        ".playableTile__artwork,.audibleTile__artwork,.sound__coverArt,.soundBadge__avatar,.trackItem__artwork,.compactTrackListItem__artwork,.queueItemView__artwork{border-radius:6px!important;overflow:hidden!important;background:transparent!important;}",
+        ".playableTile__artwork .image,.audibleTile__artwork .image,.sound__coverArt .image,.soundBadge__avatar .image,.trackItem__artwork .image,.compactTrackListItem__artwork .image,.queueItemView__artwork .image{border-radius:6px!important;overflow:hidden!important;background:transparent!important;}",
+        ".playableTile__artwork .image__full,.audibleTile__artwork .image__full,.sound__coverArt .image__full,.soundBadge__avatar .image__full,.trackItem__artwork .image__full,.compactTrackListItem__artwork .image__full,.queueItemView__artwork .image__full{border-radius:6px!important;overflow:hidden!important;background-color:transparent!important;}",
+        ".playbackSoundBadge__avatar,.playbackSoundBadge__avatar .image{border-radius:5px!important;overflow:hidden!important;background:transparent!important;}",
+        ".playbackSoundBadge__avatar .sc-artwork,.playbackSoundBadge__avatar .image__full{border-radius:5px!important;overflow:hidden!important;background-color:transparent!important;}",
+        ".image__lightOutline::after{border-radius:inherit!important;}",
         ".playControls__bg{backdrop-filter:blur(22px) saturate(1.5)!important;-webkit-backdrop-filter:blur(22px) saturate(1.5)!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),.86)!important;border-top:1px solid var(--sc-border)!important;box-shadow:0 -8px 28px rgba(0,0,0,.28)!important;}",
         ".playControls,.playControls__wrapper,.playControls__inner{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;transform:none!important;filter:none!important;overflow:visible!important;}",
         ".playControls,.playControls__inner,.playControls__wrapper{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;overflow:visible!important;}",
@@ -220,16 +229,16 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
         ".playControls__soundBadge{width:auto!important;flex:0 1 360px!important;min-width:180px!important;max-width:38vw!important;overflow:visible!important;box-sizing:border-box!important;}",
         ".playbackSoundBadge{width:100%!important;min-width:0!important;display:flex!important;align-items:center!important;overflow:visible!important;box-sizing:border-box!important;}",
         ".playbackSoundBadge__titleContextContainer{flex:1 1 80px!important;min-width:60px!important;overflow:hidden!important;}",
-        ".queue,.queue__panel{z-index:260!important;}",
+        ".playControls__queue,.queue,.queue__panel{z-index:260!important;width:auto;height:auto;max-width:none;max-height:none;}",
         ".playControls .sc-text,.playbackSoundBadge__titleLink,.playbackTimeline__duration{color:var(--sc-text)!important;}",
         ".playbackSoundBadge__lightLink,.playbackTimeline__timePassed{color:var(--sc-muted)!important;}",
         ".playbackSoundBadge__actions{display:flex!important;align-items:center!important;gap:4px!important;}",
         ".playbackSoundBadge__actions .sc-button,.playbackSoundBadge__actions button{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;border-radius:6px!important;}",
-        ".playbackSoundBadge__showQueue,.playControls .playbackSoundBadge__showQueue,.playbackSoundBadge__actions .playbackSoundBadge__showQueue,.playbackSoundBadge__queueCircle,.playControls__queue,.queueControl,button.playbackSoundBadge__showQueue,button[title*='Next up' i],button[aria-label*='Next up' i],button[title*='Queue' i],button[aria-label*='Queue' i],button[title*='Очередь' i],button[aria-label*='Очередь' i]{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;margin:0 2px!important;border:1px solid var(--sc-border)!important;border-radius:6px!important;background-color:transparent!important;color:var(--sc-text)!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;vertical-align:middle!important;cursor:pointer!important;line-height:1!important;}",
-        ".playbackSoundBadge__showQueue:hover,.playControls .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__actions .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__queueCircle:hover,.playControls__queue:hover,.queueControl:hover,button.playbackSoundBadge__showQueue:hover,button[title*='Next up' i]:hover,button[aria-label*='Next up' i]:hover,button[title*='Queue' i]:hover,button[aria-label*='Queue' i]:hover,button[title*='Очередь' i]:hover,button[aria-label*='Очередь' i]:hover{background-color:var(--sc-hover)!important;border-color:var(--sc-accent)!important;}",
-        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue,.playbackSoundBadge__showQueue.m-active,.playbackSoundBadge__showQueue.sc-button-selected,.playControls__queue.m-active,.queueControl.m-active{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;}",
-        ".playbackSoundBadge__showQueue svg,.playControls .playbackSoundBadge__showQueue svg,.playbackSoundBadge__actions .playbackSoundBadge__showQueue svg,.playbackSoundBadge__queueCircle svg,.playControls__queue svg,.queueControl svg,button.playbackSoundBadge__showQueue svg,button[title*='Next up' i] svg,button[aria-label*='Next up' i] svg,button[title*='Queue' i] svg,button[aria-label*='Queue' i] svg,button[title*='Очередь' i] svg,button[aria-label*='Очередь' i] svg{width:16px!important;height:16px!important;max-width:16px!important;max-height:16px!important;display:block!important;margin:auto!important;fill:currentColor!important;}",
-        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue svg path,.playbackSoundBadge__showQueue.m-active svg path,.playbackSoundBadge__showQueue.sc-button-selected svg path,.playControls__queue.m-active svg path,.queueControl.m-active svg path{fill:var(--sc-accent-text,#fff)!important;}"
+        ".playbackSoundBadge__showQueue,.playControls .playbackSoundBadge__showQueue,.playbackSoundBadge__actions .playbackSoundBadge__showQueue,.playbackSoundBadge__queueCircle,.queueControl,button.playbackSoundBadge__showQueue,button[title*='Next up' i],button[aria-label*='Next up' i],button[title*='Queue' i],button[aria-label*='Queue' i],button[title*='Очередь' i],button[aria-label*='Очередь' i]{width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;max-width:26px!important;max-height:26px!important;box-sizing:border-box!important;padding:0!important;margin:0 2px!important;border:1px solid var(--sc-border)!important;border-radius:6px!important;background-color:transparent!important;color:var(--sc-text)!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;vertical-align:middle!important;cursor:pointer!important;line-height:1!important;}",
+        ".playbackSoundBadge__showQueue:hover,.playControls .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__actions .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__queueCircle:hover,.queueControl:hover,button.playbackSoundBadge__showQueue:hover,button[title*='Next up' i]:hover,button[aria-label*='Next up' i]:hover,button[title*='Queue' i]:hover,button[aria-label*='Queue' i]:hover,button[title*='Очередь' i]:hover,button[aria-label*='Очередь' i]:hover{background-color:var(--sc-hover)!important;border-color:var(--sc-accent)!important;}",
+        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue,.playbackSoundBadge__showQueue.m-active,.playbackSoundBadge__showQueue.sc-button-selected,.queueControl.m-active{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;}",
+        ".playbackSoundBadge__showQueue svg,.playControls .playbackSoundBadge__showQueue svg,.playbackSoundBadge__actions .playbackSoundBadge__showQueue svg,.playbackSoundBadge__queueCircle svg,.queueControl svg,button.playbackSoundBadge__showQueue svg,button[title*='Next up' i] svg,button[aria-label*='Next up' i] svg,button[title*='Queue' i] svg,button[aria-label*='Queue' i] svg,button[title*='Очередь' i] svg,button[aria-label*='Очередь' i] svg{width:16px!important;height:16px!important;max-width:16px!important;max-height:16px!important;display:block!important;margin:auto!important;fill:currentColor!important;}",
+        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue svg path,.playbackSoundBadge__showQueue.m-active svg path,.playbackSoundBadge__showQueue.sc-button-selected svg path,.queueControl.m-active svg path{fill:var(--sc-accent-text,#fff)!important;}"
     );
     let page_css = if t.id != "original" {
         concat!(
@@ -543,6 +552,7 @@ struct SettingsMenuEntries {
     lyrics_lrclib_id: MenuId,
     lyrics_yandex_id: MenuId,
     prefer_hq_id: MenuId,
+    discord_rpc_id: MenuId,
     dpi_enabled_id: MenuId,
     doh_enabled_id: MenuId,
     auto_unlock_id: MenuId,
@@ -599,6 +609,12 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         "Prefer HQ Audio (Opus)",
         true,
         st.settings.prefer_hq_audio,
+        None,
+    );
+    let discord_rpc_item = CheckMenuItem::new(
+        "Discord Rich Presence",
+        true,
+        st.settings.discord_rpc_enabled,
         None,
     );
 
@@ -669,6 +685,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
     let _ = menu.append(&wave_item);
     let _ = menu.append(&lyrics_sub);
     let _ = menu.append(&prefer_hq_item);
+    let _ = menu.append(&discord_rpc_item);
     let _ = menu.append(&network_sub);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&zoom_in_item);
@@ -694,6 +711,7 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         lyrics_lrclib_id: lrclib_item.id().clone(),
         lyrics_yandex_id: yandex_item.id().clone(),
         prefer_hq_id: prefer_hq_item.id().clone(),
+        discord_rpc_id: discord_rpc_item.id().clone(),
         dpi_enabled_id: dpi_enabled_item.id().clone(),
         doh_enabled_id: doh_enabled_item.id().clone(),
         auto_unlock_id: auto_unlock_item.id().clone(),
@@ -855,6 +873,8 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
             title: String,
             #[serde(default)]
             artist: String,
+            #[serde(default, rename = "artworkUrl")]
+            artwork_url: String,
             #[serde(default, rename = "trackUrl")]
             track_url: String,
             #[serde(default, rename = "pageUrl")]
@@ -887,12 +907,14 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
                 playing,
                 title,
                 artist,
+                artwork_url,
                 track_url,
                 page_url,
             } => Some(UserEvent::PlayerState {
                 playing,
                 title,
                 artist,
+                artwork_url,
                 track_url,
                 page_url,
             }),
@@ -934,6 +956,9 @@ fn handle_shortcut(
         }
         "toggle_lyrics" | "toggleLyrics" => {
             let _ = content_wv.evaluate_script("window.__scToggleLyrics&&window.__scToggleLyrics();");
+        }
+        "toggle_audio_fx" | "toggleAudioFx" => {
+            let _ = content_wv.evaluate_script("window.__awToggleAudioFx&&window.__awToggleAudioFx();");
         }
         "open_lyrics_page" | "openLyricsPage" => {
             let _ = content_wv.evaluate_script("window.__scLyricsOpenPage&&window.__scLyricsOpenPage();");
@@ -981,6 +1006,48 @@ fn handle_shortcut(
     }
 }
 
+fn spawn_global_hotkey_thread(proxy: EventLoopProxy<UserEvent>) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterHotKey(hWnd: isize, id: i32, fsModifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(hWnd: isize, id: i32) -> i32;
+    }
+
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const MODS: u32 = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+
+    std::thread::Builder::new()
+        .name("aw-global-hotkeys".to_string())
+        .spawn(move || unsafe {
+            let bindings: &[(i32, u32)] = &[
+                (1, 0x20), // Ctrl+Alt+Space -> Play/Pause
+                (2, 0x27), // Ctrl+Alt+Right -> Next
+                (3, 0x25), // Ctrl+Alt+Left -> Prev
+                (4, 0x4C), // Ctrl+Alt+L -> Like
+                (5, 0x4D), // Ctrl+Alt+M -> Mini
+                (6, 0x45), // Ctrl+Alt+E -> Audio Studio FX
+                (7, 0x43), // Ctrl+Alt+C -> Clutch Mode 12%
+            ];
+            for &(id, vk) in bindings {
+                let _ = RegisterHotKey(0, id, MODS, vk);
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.message == WM_HOTKEY {
+                    let _ = proxy.send_event(UserEvent::GlobalHotkey(msg.wParam.0 as i32));
+                }
+            }
+            for &(id, _) in bindings {
+                let _ = UnregisterHotKey(0, id);
+            }
+        })
+        .ok();
+}
+
 fn disable_process_power_throttling() {
     let state = PROCESS_POWER_THROTTLING_STATE {
         Version: 1,
@@ -1014,6 +1081,11 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    let discord_rpc = discord_rpc::DiscordRpcClient::start(st.settings.discord_rpc_enabled);
+    if st.settings.global_hotkeys_enabled {
+        spawn_global_hotkey_thread(proxy.clone());
+    }
 
     let pipe_stop = Arc::new(AtomicBool::new(false));
     let p_pipe = proxy.clone();
@@ -1112,6 +1184,7 @@ fn main() {
         .with_initialization_script(&hq_script)
         .with_initialization_script(toolbar::DESKTOP_BRIDGE_JS)
         .with_initialization_script(lyrics::OVERLAY_JS)
+        .with_initialization_script(audio_fx::AUDIO_FX_JS)
         .with_ipc_handler(move |req| {
             let body = req.body().to_string();
             if let Some(ev) = parse_content_ipc(&body) {
@@ -1175,6 +1248,7 @@ fn main() {
                     if st.settings.close_to_tray {
                         window.set_visible(false);
                     } else {
+                        discord_rpc.shutdown();
                         pipe_stop.store(true, Ordering::Relaxed);
                         if let Some(bp) = &bypass_proxy {
                             bp.shutdown();
@@ -1219,6 +1293,7 @@ fn main() {
                     playing,
                     title,
                     artist,
+                    artwork_url,
                     track_url,
                     page_url,
                 } => {
@@ -1226,7 +1301,7 @@ fn main() {
                     let label = if !title.is_empty() && !artist.is_empty() {
                         format!("{} - {}", title, artist)
                     } else if !title.is_empty() {
-                        title
+                        title.clone()
                     } else {
                         "SoundCloud".to_string()
                     };
@@ -1237,11 +1312,46 @@ fn main() {
                     if !page_url.is_empty() {
                         st.current_page_url = page_url;
                     }
+                    discord_rpc.update(discord_rpc::PresenceTrack {
+                        title,
+                        artist,
+                        artwork_url,
+                        playing,
+                    });
                     if let Some(tray) = &tray_state {
                         let _ = tray.tray.set_tooltip(Some(format!("AuraWave - {}", st.track_label)));
                         tray.play_item.set_text(if st.playing { "Pause" } else { "Play" });
                     }
                     sync_toolbar_state(&toolbar_wv, &st);
+                }
+                UserEvent::GlobalHotkey(id) => {
+                    if st.settings.global_hotkeys_enabled {
+                        match id {
+                            1 => {
+                                let _ = content_wv.evaluate_script("window.__scDesktop&&window.__scDesktop.togglePlay();");
+                            }
+                            2 => {
+                                let _ = content_wv.evaluate_script("window.__scDesktop&&window.__scDesktop.next();");
+                            }
+                            3 => {
+                                let _ = content_wv.evaluate_script("window.__scDesktop&&window.__scDesktop.prev();");
+                            }
+                            4 => {
+                                let _ = content_wv.evaluate_script("window.__awToggleLike&&window.__awToggleLike();");
+                            }
+                            5 => {
+                                handle_mini_toggle(&window, &toolbar_wv, &content_wv, &mut st);
+                            }
+                            6 => {
+                                show_and_focus(&window);
+                                let _ = content_wv.evaluate_script("window.__awToggleAudioFx&&window.__awToggleAudioFx();");
+                            }
+                            7 => {
+                                let _ = content_wv.evaluate_script("window.__awToggleClutch&&window.__awToggleClutch();");
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 UserEvent::LyricsState { open, page_open } => {
                     let page_changed = st.lyrics_page_open != page_open;
@@ -1441,6 +1551,10 @@ fn main() {
                             st.settings.save();
                             let js = build_audio_quality_script(st.settings.prefer_hq_audio);
                             let _ = content_wv.evaluate_script(&js);
+                        } else if ev.id == se.discord_rpc_id {
+                            st.settings.discord_rpc_enabled = !st.settings.discord_rpc_enabled;
+                            st.settings.save();
+                            discord_rpc.set_enabled(st.settings.discord_rpc_enabled);
                         } else if ev.id == se.dpi_enabled_id {
                             st.settings.dpi_bypass_enabled = !st.settings.dpi_bypass_enabled;
                             st.settings.save();
@@ -1492,6 +1606,7 @@ fn main() {
                             let _ = lyrics::open_external_url(&st.best_track_url());
                         } else if ev.id == se.quit_id {
                             save_window_geometry(&window, &st);
+                            discord_rpc.shutdown();
                             pipe_stop.store(true, Ordering::Relaxed);
                             if let Some(bp) = &bypass_proxy {
                                 bp.shutdown();
@@ -1565,6 +1680,9 @@ fn main() {
                     }
                     toolbar::ToolbarAction::OpenLyricsPage => {
                         let _ = content_wv.evaluate_script("window.__scLyricsOpenPage&&window.__scLyricsOpenPage();");
+                    }
+                    toolbar::ToolbarAction::ToggleAudioFx => {
+                        let _ = content_wv.evaluate_script("window.__awToggleAudioFx&&window.__awToggleAudioFx();");
                     }
                     toolbar::ToolbarAction::OpenMyWave => {
                         let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
@@ -1641,6 +1759,7 @@ fn main() {
                 },
             },
             Event::LoopDestroyed => {
+                discord_rpc.shutdown();
                 pipe_stop.store(true, Ordering::Relaxed);
                 if let Some(bp) = &bypass_proxy {
                     bp.shutdown();
@@ -1663,6 +1782,7 @@ mod tests {
                 playing,
                 title,
                 artist,
+                artwork_url: _,
                 track_url,
                 page_url,
             }) => {

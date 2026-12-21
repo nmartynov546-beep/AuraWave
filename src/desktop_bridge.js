@@ -47,32 +47,34 @@
         height: 26px;
         padding: 0 10px;
         margin: 0 6px;
-        border-radius: 999px;
-        border: 1px solid var(--sc-border, rgba(255,255,255,.16));
-        background: rgba(255,255,255,.06);
-        color: var(--sc-muted, #9898b0);
-        font: 700 10.5px/1 "Segoe UI", system-ui, sans-serif;
+        border-radius: 5px;
+        border: 1px solid rgba(255,255,255,.08);
+        background: rgba(255,255,255,.05);
+        color: var(--sc-muted, #a0a0a0);
+        font: 600 10.5px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
         cursor: pointer;
         white-space: nowrap;
-        transition: all .18s ease;
+        transition: background-color .12s ease, border-color .12s ease, color .12s ease;
         flex-shrink: 0;
         align-self: center;
         position: relative;
         z-index: 30;
       }
       #aw-smart-badge:hover {
-        color: var(--sc-text, #fff);
-        border-color: var(--sc-accent, #a855f7);
-        background: rgba(var(--sc-accent-rgb, 168,85,247), .14);
+        color: var(--sc-text, #f3f3f3);
+        border-color: rgba(255,255,255,.14);
+        background: rgba(255,255,255,.08);
+      }
+      #aw-smart-badge:active {
+        background: rgba(255,255,255,.03);
       }
       #aw-smart-badge.on {
         color: var(--sc-accent-text, #fff);
         background: var(--sc-accent, #a855f7);
         border-color: var(--sc-accent, #a855f7);
-        box-shadow: 0 0 14px rgba(var(--sc-accent-rgb, 168,85,247), .42);
       }
       #aw-smart-badge .aw-dot {
-        width: 6px; height: 6px; border-radius: 50%;
+        width: 5px; height: 5px; border-radius: 50%;
         background: currentColor; opacity: .85;
       }
 
@@ -91,20 +93,18 @@
         align-items: center;
         gap: 7px;
         margin-top: 8px;
-        padding: 8px 15px;
-        border-radius: 999px;
-        border: 1px solid rgba(var(--sc-accent-rgb, 168,85,247), .65);
-        background: linear-gradient(135deg, rgba(var(--sc-accent-rgb, 168,85,247), .96), rgba(236,72,153,.92));
+        padding: 7px 14px;
+        border-radius: 5px;
+        border: 1px solid transparent;
+        background: var(--sc-accent, #a855f7);
         color: #fff !important;
-        font: 700 11.5px/1.2 "Segoe UI", system-ui, sans-serif;
+        font: 600 11.5px/1.2 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
         cursor: pointer !important;
-        box-shadow: 0 6px 20px rgba(var(--sc-accent-rgb, 168,85,247), .42), inset 0 1px 0 rgba(255,255,255,.28);
-        transition: transform .15s ease, box-shadow .18s ease, filter .18s ease;
+        box-shadow: 0 4px 14px rgba(0,0,0,.35);
+        transition: filter .12s ease, background-color .12s ease;
       }
       .aw-unlock-btn:hover {
-        transform: translateY(-1px) scale(1.02);
-        filter: brightness(1.08);
-        box-shadow: 0 10px 26px rgba(var(--sc-accent-rgb, 168,85,247), .56);
+        filter: brightness(1.06);
       }
       .aw-unlock-btn.loading {
         opacity: .82;
@@ -125,14 +125,14 @@
         display: none;
         align-items: center;
         gap: 8px;
-        padding: 10px 16px;
-        border-radius: 999px;
-        border: 1px solid rgba(var(--sc-accent-rgb, 168,85,247), .7);
-        background: linear-gradient(135deg, rgba(var(--sc-accent-rgb, 168,85,247), .96), rgba(236,72,153,.92));
+        padding: 8px 14px;
+        border-radius: 5px;
+        border: 1px solid transparent;
+        background: var(--sc-accent, #a855f7);
         color: #fff;
-        font: 700 12px/1 "Segoe UI", system-ui, sans-serif;
+        font: 600 12px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
         cursor: pointer;
-        box-shadow: 0 12px 30px rgba(0,0,0,.48), 0 0 20px rgba(var(--sc-accent-rgb, 168,85,247), .45);
+        box-shadow: 0 8px 24px rgba(0,0,0,.45);
       }
       #aw-page-unlock-fab.on { display: inline-flex; }
 
@@ -144,11 +144,11 @@
         display: none;
         align-items: center;
         justify-content: center;
-        background: rgba(6, 7, 12, .76);
-        backdrop-filter: blur(22px) saturate(1.4);
-        -webkit-backdrop-filter: blur(22px) saturate(1.4);
-        font-family: "Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-        color: var(--sc-text, #f4f4fa);
+        background: rgba(0, 0, 0, .55);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        color: var(--sc-text, #f3f3f3);
       }
       #aw-wave-modal, #aw-wave-modal * { box-sizing: border-box; }
       #aw-wave-modal.on { display: flex; }
@@ -157,115 +157,117 @@
         width: min(820px, calc(100vw - 32px));
         max-height: calc(100vh - 36px);
         overflow-y: auto;
-        border-radius: 26px;
-        padding: 22px 26px 22px;
-        background: linear-gradient(155deg, rgba(var(--sc-bg-rgb, 14,14,20), .94), rgba(var(--sc-toolbar-rgb, 20,20,30), .92));
-        border: 1px solid rgba(var(--sc-accent-rgb, 168,85,247), .36);
-        box-shadow: 0 28px 80px rgba(0,0,0,.68), inset 0 1px 0 rgba(255,255,255,.12);
+        border-radius: 8px;
+        padding: 20px 22px;
+        background: #2c2c2c;
+        border: 1px solid rgba(255,255,255,.08);
+        box-shadow: 0 8px 32px rgba(0,0,0,.45);
         display: flex;
         flex-direction: column;
-        gap: 16px;
+        gap: 14px;
       }
       .aw-w-top {
         display: flex; align-items: center; justify-content: space-between; gap: 12px;
       }
       .aw-w-brand {
         display: flex; align-items: center; gap: 10px;
-        font-size: 18px; font-weight: 800; letter-spacing: -.02em;
+        font-size: 16px; font-weight: 600; letter-spacing: 0;
       }
       .aw-w-pill {
-        font-size: 10px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase;
-        padding: 3px 9px; border-radius: 999px;
-        background: rgba(var(--sc-accent-rgb, 168,85,247), .2);
+        font-size: 10px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+        padding: 3px 8px; border-radius: 5px;
+        background: rgba(var(--sc-accent-rgb, 168,85,247), .16);
         color: var(--sc-accent, #a855f7);
-        border: 1px solid rgba(var(--sc-accent-rgb, 168,85,247), .4);
+        border: 1px solid rgba(var(--sc-accent-rgb, 168,85,247), .32);
       }
       .aw-w-close {
-        width: 32px; height: 32px; border-radius: 50%;
-        border: 1px solid rgba(255,255,255,.14);
-        background: rgba(255,255,255,.06); color: var(--sc-text, #fff);
+        width: 30px; height: 30px; border-radius: 5px;
+        border: 1px solid transparent;
+        background: rgba(255,255,255,.05); color: var(--sc-text, #f3f3f3);
         font-size: 15px; cursor: pointer;
         display: inline-flex; align-items: center; justify-content: center;
       }
-      .aw-w-close:hover { background: rgba(255,255,255,.14); border-color: var(--sc-accent, #a855f7); }
+      .aw-w-close:hover { background: rgba(255,255,255,.08); }
+      .aw-w-close:active { background: rgba(255,255,255,.03); }
       .aw-w-hero {
-        display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 22px; align-items: center;
-        padding: 16px 18px;
-        border-radius: 18px;
-        background: rgba(255,255,255,.035);
-        border: 1px solid rgba(255,255,255,.09);
+        display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 20px; align-items: center;
+        padding: 14px 16px;
+        border-radius: 6px;
+        background: rgba(255,255,255,.04);
+        border: 1px solid rgba(255,255,255,.06);
       }
       .aw-orb-wrap {
         position: relative; width: 204px; height: 204px;
         border-radius: 50%;
-        background: radial-gradient(circle, rgba(var(--sc-accent-rgb, 168,85,247), .18) 0%, rgba(0,0,0,0) 70%);
+        background: rgba(255,255,255,.03);
+        border: 1px solid rgba(255,255,255,.06);
         display: flex; align-items: center; justify-content: center;
       }
       #aw-wave-orb { width: 204px; height: 204px; display: block; cursor: pointer; }
       #aw-orb-play {
         position: absolute;
-        width: 58px; height: 58px; border-radius: 50%;
-        border: 1px solid rgba(255,255,255,.32);
-        background: rgba(10,10,16,.55);
-        backdrop-filter: blur(10px);
-        color: #fff; font-size: 20px; font-weight: 800; line-height: 1;
+        width: 54px; height: 54px; border-radius: 50%;
+        border: 1px solid rgba(255,255,255,.16);
+        background: rgba(32,32,32,.88);
+        color: #f3f3f3; font-size: 19px; font-weight: 600; line-height: 1;
         cursor: pointer;
         display: flex; align-items: center; justify-content: center;
-        box-shadow: 0 8px 28px rgba(0,0,0,.45);
-        transition: transform .15s ease, background .18s ease;
+        box-shadow: 0 4px 16px rgba(0,0,0,.4);
+        transition: background-color .12s ease, border-color .12s ease;
       }
       #aw-orb-play.paused { padding-left: 3px; }
-      #aw-orb-play:hover { transform: scale(1.08); background: var(--sc-accent, #a855f7); color: var(--sc-accent-text, #fff); }
+      #aw-orb-play:hover { background: var(--sc-accent, #a855f7); border-color: var(--sc-accent, #a855f7); color: var(--sc-accent-text, #fff); }
       .aw-w-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
       .aw-w-now-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
       #aw-wave-art {
-        width: 56px; height: 56px; border-radius: 12px; object-fit: cover;
-        background: rgba(255,255,255,.07); flex-shrink: 0;
-        border: 1px solid rgba(255,255,255,.12);
+        width: 56px; height: 56px; border-radius: 6px; object-fit: cover;
+        background: rgba(255,255,255,.06); flex-shrink: 0;
+        border: 1px solid rgba(255,255,255,.08);
       }
       #aw-wave-art:not([src]), #aw-wave-art[src=""] { display: none; }
       .aw-w-titles { flex: 1; min-width: 0; }
       #aw-wave-title {
-        font-size: 17px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       }
       #aw-wave-artist {
-        font-size: 13px; color: var(--sc-muted, #9898b0); margin-top: 2px;
+        font-size: 13px; font-weight: 400; color: var(--sc-muted, #a0a0a0); margin-top: 2px;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       }
       #aw-wave-status {
-        font-size: 11.5px; color: var(--sc-accent, #a855f7); font-weight: 600;
+        font-size: 11.5px; color: var(--sc-accent, #a855f7); font-weight: 500;
       }
       .aw-w-prog {
-        height: 6px; border-radius: 999px; background: rgba(255,255,255,.12);
+        height: 5px; border-radius: 3px; background: rgba(255,255,255,.10);
         overflow: hidden; cursor: pointer;
       }
       #aw-wave-prog-fill {
-        width: 0%; height: 100%; border-radius: 999px;
-        background: linear-gradient(90deg, var(--sc-accent, #a855f7), #ec4899);
+        width: 0%; height: 100%; border-radius: 3px;
+        background: var(--sc-accent, #a855f7);
         transition: width .12s linear;
       }
       .aw-w-times {
-        display: flex; justify-content: space-between; font-size: 11px; color: var(--sc-muted, #9898b0);
+        display: flex; justify-content: space-between; font-size: 11px; color: var(--sc-muted, #a0a0a0);
         font-variant-numeric: tabular-nums;
       }
       .aw-w-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .aw-w-btn {
-        height: 34px; padding: 0 13px; border-radius: 999px;
-        border: 1px solid rgba(255,255,255,.14);
-        background: rgba(255,255,255,.07); color: var(--sc-text, #fff);
-        font: 600 12px/1 "Segoe UI", system-ui, sans-serif;
+        height: 32px; padding: 0 12px; border-radius: 5px;
+        border: 1px solid rgba(255,255,255,.08);
+        background: rgba(255,255,255,.05); color: var(--sc-text, #f3f3f3);
+        font: 500 12px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
         cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-        transition: all .15s ease;
+        transition: background-color .12s ease, border-color .12s ease;
       }
-      .aw-w-btn:hover { background: rgba(255,255,255,.14); border-color: var(--sc-accent, #a855f7); }
+      .aw-w-btn:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.12); }
+      .aw-w-btn:active { background: rgba(255,255,255,.03); }
       .aw-w-btn.pri { background: var(--sc-accent, #a855f7); border-color: var(--sc-accent, #a855f7); color: var(--sc-accent-text, #fff); }
-      .aw-w-btn.liked { color: #f43f5e; border-color: rgba(244,63,94,.5); background: rgba(244,63,94,.14); }
+      .aw-w-btn.liked { color: #f43f5e; border-color: rgba(244,63,94,.42); background: rgba(244,63,94,.12); }
       .aw-w-filters {
         display: flex; flex-direction: column; gap: 10px;
-        padding: 14px 16px;
-        border-radius: 16px;
-        background: rgba(255,255,255,.025);
-        border: 1px solid rgba(255,255,255,.07);
+        padding: 12px 14px;
+        border-radius: 6px;
+        background: rgba(255,255,255,.04);
+        border: 1px solid rgba(255,255,255,.06);
       }
       .aw-w-frow {
         display: grid;
@@ -273,24 +275,24 @@
         align-items: center;
         gap: 8px 12px;
       }
-      .aw-w-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+      .aw-w-chips { display: flex; flex-wrap: wrap; gap: 6px; }
       .aw-w-flbl {
-        font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
-        color: var(--sc-muted, #9898b0);
+        font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+        color: var(--sc-muted, #a0a0a0);
       }
       .aw-w-chip {
-        height: 27px; padding: 0 11px; border-radius: 999px;
-        border: 1px solid rgba(255,255,255,.12);
-        background: rgba(255,255,255,.04); color: var(--sc-text, #f0f0f7);
-        font: 600 11.5px/1 "Segoe UI", system-ui, sans-serif;
-        cursor: pointer; transition: all .14s ease;
+        height: 26px; padding: 0 10px; border-radius: 5px;
+        border: 1px solid rgba(255,255,255,.08);
+        background: rgba(255,255,255,.05); color: var(--sc-text, #f3f3f3);
+        font: 500 11.5px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        cursor: pointer; transition: background-color .12s ease, border-color .12s ease;
       }
-      .aw-w-chip:hover { border-color: var(--sc-accent, #a855f7); background: rgba(var(--sc-accent-rgb, 168,85,247), .14); }
+      .aw-w-chip:hover { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.14); }
+      .aw-w-chip:active { background: rgba(255,255,255,.03); }
       .aw-w-chip.on {
         background: var(--sc-accent, #a855f7);
         border-color: var(--sc-accent, #a855f7);
         color: var(--sc-accent-text, #fff);
-        box-shadow: 0 0 14px rgba(var(--sc-accent-rgb, 168,85,247), .36);
       }
       @media (max-width: 680px) {
         .aw-w-hero { grid-template-columns: 1fr; justify-items: center; }
@@ -309,6 +311,7 @@
         playing: !!es.playing,
         title: es.title || '',
         artist: es.artist || '',
+        artworkUrl: es.art || '',
         trackUrl: es.trackUrl || location.href,
         pageUrl: location.href
       };
@@ -317,9 +320,18 @@
     const a = document.querySelector('.playbackSoundBadge__lightLink');
     let title = t ? (t.getAttribute('title') || t.textContent || '').trim() : '';
     let artist = a ? (a.textContent || '').trim() : '';
+    let artworkUrl = '';
+    const artEl = document.querySelector('.playbackSoundBadge__avatar span[style*="background-image"]');
+    if (artEl) {
+      const m = (artEl.style.backgroundImage || '').match(/url\(["']?([^"')]+)["']?\)/i);
+      if (m && m[1]) artworkUrl = m[1].replace('-t50x50.', '-t500x500.').replace('-large.', '-t500x500.');
+    }
     if (!title && navigator.mediaSession && navigator.mediaSession.metadata) {
       title = (navigator.mediaSession.metadata.title || '').trim();
       if (!artist) artist = (navigator.mediaSession.metadata.artist || '').trim();
+    }
+    if (!artworkUrl && navigator.mediaSession && navigator.mediaSession.metadata && Array.isArray(navigator.mediaSession.metadata.artwork) && navigator.mediaSession.metadata.artwork.length) {
+      artworkUrl = navigator.mediaSession.metadata.artwork[navigator.mediaSession.metadata.artwork.length - 1].src || '';
     }
     const href = t && t.getAttribute('href') ? t.getAttribute('href') : '';
     let trackUrl = '';
@@ -333,6 +345,7 @@
       playing,
       title,
       artist,
+      artworkUrl,
       trackUrl: trackUrl || location.href,
       pageUrl: location.href
     };
@@ -340,13 +353,54 @@
 
   let lastSig = '';
   function pushState(force) {
+    if (!(window.__scEngineState && window.__scEngineState.active)) {
+      const oldOv = document.getElementById('aw-native-art-ov');
+      if (oldOv) oldOv.remove();
+    }
     const st = getTrackState();
-    const sig = [st.playing, st.title, st.artist, st.trackUrl, st.pageUrl].join('|');
+    const sig = [st.playing, st.title, st.artist, st.artworkUrl, st.trackUrl, st.pageUrl].join('|');
     if (force || sig !== lastSig) {
       lastSig = sig;
       window.ipc && window.ipc.postMessage(JSON.stringify(st));
     }
   }
+
+  window.__awGetWaveformForTrack = function (trackUrl, title) {
+    try {
+      const es = window.__scEngineState;
+      const wmap = window.__awWaveMap || {};
+      let url = (es && es.active && es.waveformUrl) ? es.waveformUrl : '';
+      if (!url && trackUrl) {
+        url = wmap[trackUrl] || '';
+        if (!url) {
+          try { url = wmap[new URL(trackUrl, location.origin).pathname] || ''; } catch (_e) {}
+        }
+      }
+      if (!url && title) url = wmap[String(title).trim().toLowerCase()] || '';
+      if (!url) return null;
+
+      const cache = window.__awWaveCache = window.__awWaveCache || Object.create(null);
+      if (Array.isArray(cache[url]) || (cache[url] && cache[url].length)) return cache[url];
+      if (cache[url] === 'pending' || cache[url] === 'err') return null;
+
+      cache[url] = 'pending';
+      fetch(url).then(r => r.ok ? r.json() : null).then(js => {
+        if (js && Array.isArray(js.samples) && js.samples.length) {
+          const maxH = Math.max(1, Number(js.height) || 140);
+          const arr = new Float32Array(js.samples.length);
+          for (let i = 0; i < js.samples.length; i++) {
+            arr[i] = Math.max(0.04, Math.min(1, Number(js.samples[i] || 0) / maxH));
+          }
+          cache[url] = arr;
+        } else {
+          cache[url] = 'err';
+        }
+      }).catch(() => { cache[url] = 'err'; });
+      return null;
+    } catch (_e) {
+      return null;
+    }
+  };
 
   window.__scDesktop = {
     getTrackState,
@@ -514,6 +568,7 @@
         || (t.user && t.user.username)
         || '';
       const art = t.artwork_url || (t.user && t.user.avatar_url) || '';
+      const wfUrl = String(t.waveform_url || '');
       const transcodings = (t.media && Array.isArray(t.media.transcodings)) ? t.media.transcodings : [];
       const blocked = t.policy === 'BLOCK'
         || (t.monetization_model === 'BLACKBOX' && transcodings.length === 0)
@@ -523,6 +578,7 @@
         title: String(t.title || '').trim(),
         artist: String(artist || '').trim(),
         artwork: art ? String(art).replace('-large.', '-t500x500.') : '',
+        waveformUrl: wfUrl,
         duration: Number(t.duration) || 0,
         permalink: t.permalink_url || '',
         transcodings,
@@ -534,6 +590,14 @@
         created_at: String(t.created_at || ''),
         directUrl: ''
       };
+      if (wfUrl) {
+        const wmap = window.__awWaveMap = window.__awWaveMap || Object.create(null);
+        if (norm.permalink) {
+          wmap[norm.permalink] = wfUrl;
+          try { wmap[new URL(norm.permalink, 'https://soundcloud.com').pathname] = wfUrl; } catch (_e) {}
+        }
+        if (norm.title) wmap[norm.title.toLowerCase()] = wfUrl;
+      }
       if (norm.blocked) {
         blockedTracks.set(norm.title.toLowerCase(), norm);
       } else if (norm.transcodings.length > 0) {
@@ -741,6 +805,21 @@
       engineMuted = localStorage.getItem('aw_muted') === '1';
     } catch (_e) {}
 
+    function syncVolumeFromNativeDom() {
+      try {
+        const sl = document.querySelector('.volume__sliderWrapper [role="slider"]');
+        if (sl) {
+          const nv = parseFloat(sl.getAttribute('aria-valuenow'));
+          if (Number.isFinite(nv) && nv >= 0) {
+            engineVolume = Math.max(0, Math.min(1, nv > 1 ? nv / 100 : nv));
+          }
+        }
+        const vb = document.querySelector('.volume__button');
+        const box = vb && vb.closest('.volume');
+        if (box) engineMuted = box.classList.contains('muted');
+      } catch (_e) {}
+    }
+
     function applyVolumeToAllAudio() {
       const v = Math.max(0, Math.min(1, engineVolume));
       if (engineAudio) {
@@ -756,6 +835,7 @@
           }
         }
       } catch (_e) {}
+      if (window.__awSetAllVolume) window.__awSetAllVolume(v, !!engineMuted);
       try {
         window.dispatchEvent(new CustomEvent('aurawave-volume-changed', { detail: { volume: v, muted: !!engineMuted } }));
       } catch (_e) {}
@@ -928,7 +1008,11 @@
     let bypassPlayHook = false;
 
     function syncNativePlayerBar() {
-      if (!engineState.active) return;
+      if (!engineState.active) {
+        const oldOv = document.getElementById('aw-native-art-ov');
+        if (oldOv) oldOv.remove();
+        return;
+      }
       try {
         const tl = document.querySelector('.playbackSoundBadge__titleLink');
         if (tl && engineState.title) {
@@ -946,14 +1030,25 @@
           al.setAttribute('title', engineState.artist);
           if (al.textContent !== engineState.artist) al.textContent = engineState.artist;
         }
-        if (engineState.art) {
-          const avSpan = document.querySelector('.playbackSoundBadge__avatar .sc-artwork, .playbackSoundBadge__avatar span[style*="background-image"]');
-          if (avSpan) {
-            const want = 'url("' + engineState.art + '")';
-            if (avSpan.style.backgroundImage !== want) avSpan.style.backgroundImage = want;
+        const avBox = document.querySelector('.playbackSoundBadge__avatar');
+        if (avBox) {
+          if (engineState.art) {
+            if (getComputedStyle(avBox).position === 'static') avBox.style.position = 'relative';
+            let ov = document.getElementById('aw-native-art-ov');
+            if (!ov || !avBox.contains(ov)) {
+              if (ov) ov.remove();
+              ov = document.createElement('img');
+              ov.id = 'aw-native-art-ov';
+              ov.alt = '';
+              ov.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;z-index:2;pointer-events:none;display:block;';
+              avBox.appendChild(ov);
+            }
+            if (ov.src !== engineState.art) ov.src = engineState.art;
+            ov.style.display = 'block';
+          } else {
+            const ov = document.getElementById('aw-native-art-ov');
+            if (ov) ov.remove();
           }
-          const avImg = document.querySelector('.playbackSoundBadge__avatar img');
-          if (avImg && avImg.src !== engineState.art) avImg.src = engineState.art;
         }
         const pb = document.querySelector('.playControls__play, .playControl');
         if (pb) {
@@ -998,6 +1093,9 @@
         const medias = document.querySelectorAll('audio,video');
         for (let i = 0; i < medias.length; i++) {
           if (medias[i].id !== 'aw-engine-audio' && !medias[i].paused) medias[i].pause();
+        }
+        if (window.__awPauseAllExcept) {
+          window.__awPauseAllExcept(document.getElementById('aw-engine-audio'));
         }
       } catch (_e) {}
     }
@@ -1114,12 +1212,16 @@
       isSwitchingTrack = true;
       cleanupHlsAndMse();
       try { au.pause(); au.removeAttribute('src'); au.load(); } catch (_e) {}
+      syncVolumeFromNativeDom();
+      au.volume = Math.max(0, Math.min(1, engineVolume));
+      au.muted = !!engineMuted;
 
       engineState.active = true;
       engineState.mode = mode || 'wave';
       engineState.title = track.title || 'Track';
       engineState.artist = track.artist || 'SoundCloud';
       engineState.art = track.artwork || '';
+      engineState.waveformUrl = track.waveformUrl || '';
       engineState.trackUrl = track.permalink || location.href;
       engineState.pos = 0;
       const rawDur = Number(track.duration) || 0;
@@ -1287,7 +1389,6 @@
     // Smart Fisher-Yates Anti-Repeat Shuffle (Full Playlist up to 1000+ tracks)
     // -----------------------------------------------------------------------
     let smartShuffleEnabled = false;
-    try { smartShuffleEnabled = localStorage.getItem('aw_smart_shuffle') === '1'; } catch (_e) {}
     let shuffleQueue = [];
     let shuffleIdx = -1;
     let shuffleBuilding = false;
@@ -1466,7 +1567,8 @@
         } catch (_e) {}
       }
 
-      if (byId.size < 10) {
+      const isPlaylistPage = /\/sets\//i.test(path);
+      if (byId.size === 0 && !isPlaylistPage) {
         for (const col of recentCollections) {
           for (const t of col.tracks) {
             if (t && !t.blocked && t.transcodings && t.transcodings.length && !byId.has(t.id)) {
@@ -1476,14 +1578,7 @@
           if (byId.size >= 400) break;
         }
       }
-      if (byId.size < 25) {
-        for (const t of trackMap.values()) {
-          if (t && !t.blocked && t.transcodings && t.transcodings.length && !byId.has(t.id)) {
-            byId.set(t.id, t);
-          }
-          if (byId.size >= 300) break;
-        }
-      }
+      // Strictly use current page/playlist tracks; never pull random Wave tracks from global trackMap.
       return Array.from(byId.values()).slice(0, 1000);
     }
 
@@ -1543,8 +1638,9 @@
 
     function stopEngineAudioClean() {
       if (engineState.active) {
+        cleanupHlsAndMse();
         const au = getEngineAudio();
-        try { au.pause(); } catch (_e) {}
+        try { au.pause(); au.removeAttribute('src'); au.load(); } catch (_e) {}
         engineState.active = false;
         engineState.mode = 'idle';
         engineState.playing = false;
@@ -1588,6 +1684,9 @@
     }
 
     function ensureShuffleUi() {
+      const old = document.getElementById('aw-shuffle-btn');
+      if (old) old.remove();
+      return;
       const els = document.querySelector('.playControls__elements');
       if (!els) return;
       if (engineState.active) syncNativePlayerBar();
@@ -2077,6 +2176,7 @@
                 <button id="aw-wave-dislike" class="aw-w-btn" type="button">✕ Не моё</button>
                 <button id="aw-wave-next" class="aw-w-btn pri" type="button">⏭ Следующий</button>
                 <button id="aw-wave-lyrics" class="aw-w-btn" type="button">♫ Текст</button>
+                <button id="aw-wave-stop" class="aw-w-btn" type="button" title="Остановить Мою волну">⏹ Стоп</button>
               </div>
             </div>
           </div>
@@ -2097,6 +2197,14 @@
       document.getElementById('aw-wave-lyrics').onclick = () => {
         closeMyWave();
         if (window.__scLyricsOpenPage) window.__scLyricsOpenPage();
+      };
+      document.getElementById('aw-wave-stop').onclick = () => {
+        if (window.__scSmartEngine && window.__scSmartEngine.stopWave) {
+          window.__scSmartEngine.stopWave();
+        } else {
+          stopEngineAudioClean();
+          closeMyWave();
+        }
       };
       document.getElementById('aw-wave-prog').onclick = e => {
         const au = getEngineAudio();
@@ -2627,6 +2735,23 @@
     window.__scSmartEngine = {
       openMyWave,
       closeMyWave,
+      stopWave() {
+        waveQueue = [];
+        waveIndex = -1;
+        shuffleQueue = [];
+        shuffleIdx = -1;
+        lastShufflePath = '';
+        engineState.queueCount = 0;
+        engineState.title = '';
+        engineState.artist = '';
+        engineState.art = '';
+        stopEngineAudioClean();
+        closeMyWave();
+        setTimeout(() => {
+          const pb = document.querySelector('.playControls__play, .playControl');
+          if (pb && !pb.classList.contains('playing')) pb.click();
+        }, 80);
+      },
       togglePlay() {
         const au = getEngineAudio();
         if (au.paused) au.play();
