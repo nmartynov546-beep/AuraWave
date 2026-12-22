@@ -611,7 +611,8 @@
     #scl-page-stage{grid-template-columns:1fr;gap:16px;padding:6px 18px 18px;overflow-y:auto}
     #scl-art-wrap{aspect-ratio:2/1;max-height:170px}
     #scl-page-body{padding:24px 4px 120px}
-  }`;
+  }
+  #scl-region-pill,#scl-style-btn,#scl-style-menu,#scl-page-genius{display:none!important}`;
 
   const cfgHtml = `
     <label>Primary Lyrics Provider
