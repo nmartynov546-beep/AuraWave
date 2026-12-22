@@ -509,7 +509,8 @@
         bgExtra = `background-image:linear-gradient(rgba(10,10,14,${d}),rgba(10,10,14,${d})),url("${url}")!important;background-position:${px}% ${py}!important;background-size:${sz}!important;background-repeat:no-repeat!important;`;
       }
     }
-    return `html[data-sc-theme='custom'] ${selectors}{background-color:rgba(${rgb},${op})!important;${bgExtra}}`;
+    const sel = selectors.startsWith('html') ? selectors : `html[data-sc-theme='custom'] ${selectors}`;
+    return `${sel}{background-color:rgba(${rgb},${op})!important;${bgExtra}}`;
   }
 
   function ensureLayoutObj() {
@@ -725,7 +726,7 @@
     );
     const sideOverride = await buildRegionCss('sidebar', page.regions.sidebar, '.l-sidebar-right');
     const hdrOverride = await buildRegionCss('header', page.regions.header, '.header');
-    const plyOverride = await buildRegionCss('player', page.regions.player, '.playControls::before');
+    const plyOverride = await buildRegionCss('player', page.regions.player, "html[data-sc-theme='custom']:not(.sc-desktop-mini) .playControls");
     const lyrOverride = await buildRegionCss(
       'lyrics',
       page.regions.lyrics,
