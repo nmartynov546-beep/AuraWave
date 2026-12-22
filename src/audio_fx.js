@@ -1188,6 +1188,34 @@
     updateUiFromState();
   }
 
+  window.__awGetFftSnapshot = function (targetBuf) {
+    let curAnalyser = getActiveAnalyser();
+    if (anyPlaying() && !curAnalyser) {
+      ensureGraph();
+      scanExistingMedia();
+      curAnalyser = getActiveAnalyser();
+    }
+    if (!curAnalyser) return null;
+    try {
+      const binCount = curAnalyser.frequencyBinCount;
+      if (!binCount) return null;
+      const buf = (targetBuf instanceof Uint8Array && targetBuf.length === binCount)
+        ? targetBuf
+        : ((fftBuf && fftBuf.length === binCount) ? fftBuf : (fftBuf = new Uint8Array(binCount)));
+      curAnalyser.getByteFrequencyData(buf);
+      const actx = curAnalyser.context;
+      return {
+        bins: buf,
+        binCount: binCount,
+        fftSize: curAnalyser.fftSize || (binCount * 2),
+        sampleRate: (actx && actx.sampleRate) ? actx.sampleRate : 48000,
+        playing: anyPlaying()
+      };
+    } catch (_) {
+      return null;
+    }
+  };
+
   window.__awGetSpectrum = function (barCount) {
     const count = Math.max(8, Math.min(64, Number(barCount) || 48));
     if (!state.visualizer) return [];

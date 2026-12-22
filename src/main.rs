@@ -33,6 +33,7 @@ use windows::Win32::System::Threading::{
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 const ICON_RGBA_64: &[u8] = include_bytes!("../assets/aurawave_rgba.bin");
+const CUSTOM_THEME_STUDIO_JS: &str = include_str!("custom_theme_studio.js");
 const ICON_SIZE: u32 = 64;
 
 #[derive(Debug, Clone)]
@@ -42,6 +43,15 @@ pub enum UserEvent {
     OpenRegionSettings,
     SetTheme(String),
     OpenMyWave,
+    SetToolbarPrefs {
+        height: Option<u16>,
+        custom_bg_enabled: Option<bool>,
+        custom_bg: Option<String>,
+        size: Option<String>,
+        reset: bool,
+    },
+    OpenToolbarEditor,
+    GetToolbarPrefs,
     PipeMessage(String),
     Tray(TrayIconEvent),
     Menu(MenuEvent),
@@ -123,6 +133,10 @@ impl AppState {
             always_on_top: self.settings.always_on_top,
             borderless: self.settings.borderless,
             maximized: self.maximized,
+            toolbar_height: self.settings.toolbar_height.clamp(32, 64),
+            toolbar_custom_bg_enabled: self.settings.toolbar_custom_bg_enabled,
+            toolbar_custom_bg: self.settings.toolbar_custom_bg.clone(),
+            toolbar_size: self.settings.toolbar_size.clone(),
         }
     }
 
@@ -194,7 +208,54 @@ fn apply_dwm_theme(window: &Window, theme: &themes::ThemeDefinition) {
     }
 }
 
-fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
+fn load_custom_bg_data_uri(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = std::path::Path::new(trimmed);
+    let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    let bytes = std::fs::read(p).ok()?;
+    if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
+        return None;
+    }
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(format!("data:{};base64,{}", mime, b64))
+}
+
+fn pick_background_image() -> Option<String> {
+    let ps = "Add-Type -AssemblyName System.Windows.Forms; \
+        $f = New-Object System.Windows.Forms.OpenFileDialog; \
+        $f.Title = 'Select Background Image'; \
+        $f.Filter = 'Images (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp'; \
+        if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.FileName }";
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", ps]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+fn build_theme_css_script(theme: &themes::ThemeDefinition, settings: &settings::AppSettings) -> String {
     let t = theme;
     let is_light = !t.dark_title_bar;
     let acc_lum = (t.accent_color.r as u32 * 299 + t.accent_color.g as u32 * 587 + t.accent_color.b as u32 * 114) / 1000;
@@ -208,7 +269,37 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
         ".playControls__control,.repeatControl,.shuffleControl,.playControls__play{box-sizing:border-box!important;overflow:visible!important;}",
         ".shuffleControl.m-shuffling,.repeatControl.m-one,.repeatControl.m-all,.playControls__control.m-active{color:var(--sc-accent)!important;}",
         ".shuffleControl.m-shuffling svg path,.repeatControl.m-one svg path,.repeatControl.m-all svg path,.playControls__control.m-active svg path{fill:var(--sc-accent)!important;}",
-        ".header,.header__inner{backdrop-filter:blur(18px) saturate(1.4)!important;-webkit-backdrop-filter:blur(18px) saturate(1.4)!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),.82)!important;border-bottom:1px solid var(--sc-border)!important;}",
+        ".header{backdrop-filter:blur(18px) saturate(1.4)!important;-webkit-backdrop-filter:blur(18px) saturate(1.4)!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),.82)!important;border-bottom:1px solid var(--sc-border)!important;}",
+        ".header__inner{width:100%!important;max-width:1240px!important;margin:0 auto!important;padding:0 16px!important;display:flex!important;align-items:center!important;justify-content:space-between!important;box-sizing:border-box!important;background:transparent!important;border-bottom:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}",
+        ".header__left{display:flex!important;align-items:center!important;flex:0 0 auto!important;float:none!important;height:100%!important;min-width:0!important;overflow:visible!important;}",
+        ".header__logo{display:flex!important;align-items:center!important;flex:0 0 auto!important;float:none!important;height:100%!important;margin:0!important;background:transparent!important;}",
+        ".header__logoLink{display:flex!important;align-items:center!important;justify-content:center!important;flex:0 0 auto!important;height:100%!important;visibility:visible!important;opacity:1!important;}",
+        ".header__navWrapper,.header__navMenu,.header__navMenu>li{display:flex!important;align-items:center!important;float:none!important;height:100%!important;margin-top:0!important;margin-bottom:0!important;}",
+        ".header__navMenu{margin:0!important;padding:0!important;}",
+        ".header__navMenu>li>a{display:inline-flex!important;align-items:center!important;justify-content:center!important;height:100%!important;padding:0 16px!important;line-height:1!important;white-space:nowrap!important;box-sizing:border-box!important;}",
+        ".header__middle{display:flex!important;align-items:center!important;flex:1 1 auto!important;min-width:140px!important;float:none!important;height:100%!important;}",
+        ".header__search{display:flex!important;align-items:center!important;width:100%!important;float:none!important;padding:0 10px!important;box-sizing:border-box!important;}",
+        ".headerSearch{position:relative!important;display:flex!important;align-items:center!important;width:100%!important;margin:0!important;padding:0!important;}",
+        ".headerSearch__input{height:28px!important;line-height:28px!important;padding-top:0!important;padding-bottom:0!important;margin:0!important;box-sizing:border-box!important;}",
+        ".headerSearch__submit{top:50%!important;transform:translateY(-50%)!important;margin-top:0!important;right:8px!important;height:20px!important;width:20px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;}",
+        ".header__right,.header__userNav{display:flex!important;align-items:center!important;flex:0 0 auto!important;float:none!important;height:100%!important;margin:0!important;padding:0!important;}",
+        ".header__userNavItem,.header__link,.header__userNavButton,.header__userNavUsernameButton,.header__moreButton{display:inline-flex!important;align-items:center!important;justify-content:center!important;float:none!important;height:100%!important;padding-top:0!important;padding-bottom:0!important;line-height:1!important;white-space:nowrap!important;box-sizing:border-box!important;vertical-align:middle!important;}",
+        ".header__moreButton{margin:0!important;}",
+        ".header,.header__link,.header__navMenu>li>a,.header__userNavItem,.header__userNavItem>a,.header__userNavItem>button,.header__userNavButton,.header__userNavUsernameButton,.header__moreButton,.header__upload,.header a[href*='artists'],.header a[href*='/upload'],.header__proUpsell a{color:var(--sc-muted)!important;}",
+        ".header__navMenu>li>a:hover,.header__navMenu>li>a.selected,.header__navMenu>li>a[aria-current='page'],.header__navMenu>li>a.active,.header__link:hover,.header__userNavItem:hover,.header__userNavItem>a:hover,.header__userNavItem>button:hover,.header__userNavButton:hover,.header__userNavUsernameButton:hover,.header__moreButton:hover,.header__upload:hover,.header a[href*='artists']:hover,.header a[href*='/upload']:hover,.headerSearch__submit:hover{color:var(--sc-text)!important;}",
+        ".header__userNavItem svg,.header__userNavButton svg,.header__moreButton svg,.headerSearch__submit svg,.header__navMenu svg,.header__link svg{color:inherit!important;}",
+        ".header__userNavItem svg path:not([fill='none']),.header__userNavItem svg circle:not([fill='none']),.header__userNavItem svg rect:not([fill='none']),.header__userNavItem svg polygon:not([fill='none']),.header__userNavButton svg path:not([fill='none']),.header__moreButton svg path:not([fill='none']),.header__moreButton svg circle:not([fill='none']),.headerSearch__submit svg path:not([fill='none']),.header__navMenu svg path:not([fill='none']),.header__link svg path:not([fill='none']){fill:currentColor!important;}",
+        ".header__userNavItem svg [stroke]:not([stroke='none']),.header__userNavButton svg [stroke]:not([stroke='none']),.header__moreButton svg [stroke]:not([stroke='none']),.headerSearch__submit svg [stroke]:not([stroke='none']),.header__navMenu svg [stroke]:not([stroke='none']),.header__link svg [stroke]:not([stroke='none']){stroke:currentColor!important;}",
+        ".header__moreButton,.headerSearch__submit{color:var(--sc-muted)!important;}",
+        ".l-sidebar-right{bottom:60px!important;max-height:calc(100vh - 116px)!important;overflow-y:auto!important;overflow-x:hidden!important;scrollbar-width:thin!important;padding-bottom:12px!important;box-sizing:border-box!important;}",
+        ".l-sidebar-right>.streamSidebar{position:static!important;max-height:none!important;}",
+        ".homeSduiEmbed,.homeSduiEmbed .webiEmbeddedModule{background:transparent!important;background-color:transparent!important;}",
+        "iframe.webiEmbeddedModuleIframe,iframe[src*='/n/embeds/']{background:transparent!important;background-color:transparent!important;}",
+        ".l-sidebar-right .homeCreditTracker{padding:0!important;overflow:hidden!important;background:var(--sc-surface)!important;border:1px solid var(--sc-border)!important;border-radius:10px!important;}",
+        ".l-sidebar-right .homeCreditTracker .sidebarModule{padding:0!important;margin:0!important;border:0!important;background:transparent!important;border-radius:0!important;}",
+        ".l-sidebar-right .sidebarModule:has(iframe.webiEmbeddedModuleIframe):not(.homeCreditTracker .sidebarModule),.l-sidebar-right .sidebarModule:has(iframe[src*='/n/embeds/']):not(.homeCreditTracker .sidebarModule){padding:0!important;overflow:hidden!important;background:var(--sc-surface)!important;border:1px solid var(--sc-border)!important;border-radius:10px!important;}",
+        ".l-sidebar-right .webiEmbeddedModule{padding:0!important;margin:0!important;overflow:hidden!important;background:transparent!important;border-radius:10px!important;}",
+        ".l-sidebar-right iframe.webiEmbeddedModuleIframe,.l-sidebar-right iframe[src*='/n/embeds/']{width:100%!important;display:block!important;margin:0!important;border:0!important;background:transparent!important;}",
         ".playableTile,.audibleTile{border-radius:14px!important;padding:8px!important;transition:transform .2s cubic-bezier(.22,1,.36,1),box-shadow .22s ease,border-color .22s ease!important;border:1px solid transparent!important;}",
         ".playableTile:hover,.audibleTile:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(0,0,0,.28),0 0 0 1px rgba(var(--sc-accent-rgb,168,85,247),.28)!important;}",
         ".playableTile__artwork,.audibleTile__artwork,.sound__coverArt,.soundBadge__avatar,.trackItem__artwork,.compactTrackListItem__artwork,.queueItemView__artwork{border-radius:6px!important;overflow:hidden!important;background:transparent!important;}",
@@ -217,8 +308,13 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
         ".playbackSoundBadge__avatar,.playbackSoundBadge__avatar .image{border-radius:5px!important;overflow:hidden!important;background:transparent!important;}",
         ".playbackSoundBadge__avatar .sc-artwork,.playbackSoundBadge__avatar .image__full{border-radius:5px!important;overflow:hidden!important;background-color:transparent!important;}",
         ".image__lightOutline::after{border-radius:inherit!important;}",
-        ".playControls__bg{backdrop-filter:blur(22px) saturate(1.5)!important;-webkit-backdrop-filter:blur(22px) saturate(1.5)!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),.86)!important;border-top:1px solid var(--sc-border)!important;box-shadow:0 -8px 28px rgba(0,0,0,.28)!important;}",
+        ".playControls{isolation:auto!important;background:transparent!important;background-color:transparent!important;}",
+        "html:not(.sc-desktop-mini) .playControls{position:fixed!important;z-index:1000!important;}",
+        ".playControls::before{content:''!important;position:absolute!important;inset:0!important;z-index:-1!important;pointer-events:none!important;border-radius:inherit!important;background-color:rgba(var(--sc-toolbar-rgb,19,19,28),0.56)!important;backdrop-filter:blur(18px) saturate(1.4)!important;-webkit-backdrop-filter:blur(18px) saturate(1.4)!important;border-top:1px solid var(--sc-border)!important;}",
+        "html.sc-desktop-mini .playControls::before{display:none!important;}",
+        ".playControls__bg,.playControls .playControls__bg{background:transparent!important;background-color:transparent!important;border:0!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}",
         ".playControls,.playControls__wrapper,.playControls__inner{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;transform:none!important;filter:none!important;overflow:visible!important;}",
+        ".playControls__inner,.playControls__wrapper,.playControls__elements,.playControls__soundBadge{background:transparent!important;background-color:transparent!important;border:0!important;}",
         ".playControls,.playControls__inner,.playControls__wrapper{width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;overflow:visible!important;}",
         ".playControls__inner{padding-left:12px!important;padding-right:12px!important;}",
         ".playControls__elements{width:100%!important;min-width:0!important;display:flex!important;align-items:center!important;gap:4px!important;overflow:visible!important;box-sizing:border-box!important;}",
@@ -238,30 +334,35 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
         ".playbackSoundBadge__showQueue:hover,.playControls .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__actions .playbackSoundBadge__showQueue:hover,.playbackSoundBadge__queueCircle:hover,.queueControl:hover,button.playbackSoundBadge__showQueue:hover,button[title*='Next up' i]:hover,button[aria-label*='Next up' i]:hover,button[title*='Queue' i]:hover,button[aria-label*='Queue' i]:hover,button[title*='Очередь' i]:hover,button[aria-label*='Очередь' i]:hover{background-color:var(--sc-hover)!important;border-color:var(--sc-accent)!important;}",
         ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue,.playbackSoundBadge__showQueue.m-active,.playbackSoundBadge__showQueue.sc-button-selected,.queueControl.m-active{background-color:var(--sc-accent)!important;border-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;}",
         ".playbackSoundBadge__showQueue svg,.playControls .playbackSoundBadge__showQueue svg,.playbackSoundBadge__actions .playbackSoundBadge__showQueue svg,.playbackSoundBadge__queueCircle svg,.queueControl svg,button.playbackSoundBadge__showQueue svg,button[title*='Next up' i] svg,button[aria-label*='Next up' i] svg,button[title*='Queue' i] svg,button[aria-label*='Queue' i] svg,button[title*='Очередь' i] svg,button[aria-label*='Очередь' i] svg{width:16px!important;height:16px!important;max-width:16px!important;max-height:16px!important;display:block!important;margin:auto!important;fill:currentColor!important;}",
-        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue svg path,.playbackSoundBadge__showQueue.m-active svg path,.playbackSoundBadge__showQueue.sc-button-selected svg path,.queueControl.m-active svg path{fill:var(--sc-accent-text,#fff)!important;}"
+        ".playbackSoundBadge.m-queueVisible .playbackSoundBadge__showQueue svg path,.playbackSoundBadge__showQueue.m-active svg path,.playbackSoundBadge__showQueue.sc-button-selected svg path,.queueControl.m-active svg path{fill:var(--sc-accent-text,#fff)!important;}",
+        ".mobileApps,.mobileAppsButtons,.sidebarModule:has(.mobileAppsButtons),.sidebarModule:has(.mobileApps),.l-footer,footer.l-footer,.localeSelector,.sidebarModule:has(.l-footer),.l-sidebar-right .l-footer,.l-sidebar-right .localeSelector{display:none!important;}"
     );
     let page_css = if t.id != "original" {
         concat!(
-            "html,body{--special-color:var(--sc-accent);--special-rgb:var(--sc-accent-rgb);--font-special-color:var(--sc-accent);--primary-color:var(--sc-accent);--secondary-color:var(--sc-surface-2);--surface-color:var(--sc-surface);--background-surface-color:var(--sc-bg);--background-highlight-color:var(--sc-surface-2);--background-base-color:var(--sc-bg);--background-surface:var(--sc-surface);--surface-primary:var(--sc-surface);--surface-secondary:var(--sc-surface-2);--border-primary:var(--sc-border);--border-secondary:var(--sc-border);--font-primary-color:var(--sc-text);--font-secondary-color:var(--sc-muted);--link-color:var(--sc-accent);--font-link-color:var(--sc-accent);--button-special-background-color:var(--sc-accent);--button-special-font-color:var(--sc-accent-text);--button-special-border-color:var(--sc-accent);--button-primary-background-color:var(--sc-accent);--button-primary-font-color:var(--sc-accent-text);--button-primary-border-color:var(--sc-accent);--button-secondary-background-color:var(--sc-surface-2);--button-secondary-font-color:var(--sc-text);--button-secondary-border-color:var(--sc-border);--checkbox-checked-background-color:var(--sc-accent);--checkbox-checked-border-color:var(--sc-accent);--toggle-on-body-background-color:var(--sc-accent);}",
+            "html,body,html.theme-dark,body.theme-dark,[data-theme='dark'],[data-sc-theme]{--special-color:var(--sc-accent)!important;--special-rgb:var(--sc-accent-rgb)!important;--font-special-color:var(--sc-accent)!important;--primary-color:var(--sc-accent)!important;--secondary-color:var(--sc-surface-2)!important;--surface-color:var(--sc-surface)!important;--background-surface-color:var(--sc-bg)!important;--background-highlight-color:var(--sc-surface-2)!important;--background-base-color:var(--sc-bg)!important;--background-surface:var(--sc-surface)!important;--background-surface-elevation:var(--sc-surface-2)!important;--surface-primary:var(--sc-surface)!important;--surface-secondary:var(--sc-surface-2)!important;--surface-tertiary:var(--sc-surface-2)!important;--border-primary:var(--sc-border)!important;--border-secondary:var(--sc-border)!important;--font-primary-color:var(--sc-text)!important;--font-secondary-color:var(--sc-muted)!important;--link-color:var(--sc-accent)!important;--font-link-color:var(--sc-accent)!important;--button-special-background-color:var(--sc-accent)!important;--button-special-font-color:var(--sc-accent-text)!important;--button-special-border-color:var(--sc-accent)!important;--button-primary-background-color:var(--sc-accent)!important;--button-primary-font-color:var(--sc-accent-text)!important;--button-primary-border-color:var(--sc-accent)!important;--button-secondary-background-color:var(--sc-surface-2)!important;--button-secondary-font-color:var(--sc-text)!important;--button-secondary-border-color:var(--sc-border)!important;--checkbox-checked-background-color:var(--sc-accent)!important;--checkbox-checked-border-color:var(--sc-accent)!important;--toggle-on-body-background-color:var(--sc-accent)!important;}",
             "::-webkit-scrollbar{width:10px;height:10px;}::-webkit-scrollbar-track{background:var(--sc-bg);}::-webkit-scrollbar-thumb{background:var(--sc-hover);border-radius:5px;border:2px solid var(--sc-bg);}::-webkit-scrollbar-thumb:hover{background:var(--sc-accent);}",
-            "body,#app,#content,.l-container,.l-content,.l-main,.l-fluid-fixed,.l-sidebar-right,.stream__list,.searchList__item,.userMain__content{background-color:var(--sc-bg)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
-            ".soundList__item,.sound__body,.sidebarModule,.whoToFollowModule,.mixedSelectionModule,.recentlyPlayedModule,.playableTile,.audibleTile,.tileGallery__sliderPanel,.trackItem,.compactTrackListItem,.modal__modal,.dropdownContent,.commentForm__wrapper,.listenEngagement,.queue,.queue__panel,.queueItemView{background-color:var(--sc-surface)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;border-radius:14px!important;}",
+            "body,#app,#content,.l-container,.l-content,.l-main,.l-fluid-fixed,.l-sidebar-right,.l-inner-fullwidth,.home,.stream__list,.searchList__item,.userMain__content,.sc-background-dark,.sc-background-light,.sc-background-white{background-color:var(--sc-bg)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
+            ".soundList__item,.sound__body,.sidebarModule,.whoToFollowModule,.mixedSelectionModule,.recentlyPlayedModule,.likesModule,.trendingByGenre,.trendingTracksModule,.artistToolsModule,.artistStatsModule,.playableTile,.audibleTile,.tileGallery,.tileGallery__sliderPanel,.trackItem,.compactTrackListItem,.modal__modal,.dropdownContent,.commentForm__wrapper,.listenEngagement,.queue,.queue__panel,.queueItemView{background-color:var(--sc-surface)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;border-radius:14px!important;}",
+            ".trendingByGenre button,.trendingByGenre a.sc-button,.trendingByGenre .sc-tag,.artistToolsModule button,.artistToolsModule a,.sidebarModule .sc-button-secondary,.tileGallery__sliderButton,.sc-pill,.sc-tag{background-color:var(--sc-surface-2)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
+            ".mixedSelectionModule *,.trendingByGenre *,.likesModule *,.recentlyPlayedModule *,.sidebarModule *,.artistToolsModule *,.artistStatsModule *{border-color:var(--sc-border);}",
+            ".mixedSelectionModule h2,.mixedSelectionModule h3,.trendingByGenre h2,.trendingByGenre h3,.likesModule h2,.likesModule h3,.sidebarModule h2,.sidebarModule h3,.artistToolsModule h2,.artistToolsModule h3,.artistStatsModule h2,.artistStatsModule h3,.sidebarModule .sidebarHeader__title,.sidebarHeader__actualTitle{color:var(--sc-text)!important;}",
+            ".mixedSelectionModule p,.trendingByGenre p,.likesModule p,.sidebarModule p,.artistToolsModule p,.artistStatsModule p,.sidebarHeader__more,.sidebarModule__header{color:var(--sc-muted)!important;}",
             ".playControls,.playControls__inner{background-color:transparent!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;}",
             ".g-tabs,.g-tabs-link,.sc-border-light,.sc-border-light-top,.sc-border-light-bottom,.sc-border-light-left,.sc-border-light-right{border-color:var(--sc-border)!important;}",
             "input,textarea,.headerSearch__input{background-color:var(--sc-surface-2)!important;color:var(--sc-text)!important;border-color:var(--sc-border)!important;border-radius:10px!important;}",
             "input::placeholder,textarea::placeholder{color:var(--sc-muted)!important;}",
             ".trackItem:hover,.compactTrackListItem:hover,.dropdownContent a:hover,.dropdownContent button:hover,.queueItemView:hover{background-color:var(--sc-surface-2)!important;}",
             ".g-nav-item.active>.g-nav-link,.g-nav-link.active,.g-nav-item.active>a{background-color:var(--sc-accent)!important;color:var(--sc-accent-text,#fff)!important;border-radius:8px!important;}",
-            "h1,h2,h3,h4,.sc-text,.sc-link-primary,.sc-link-dark,.soundTitle__title,.trackItem__trackTitle,.compactTrackListItem__trackTitle,.playableTile__mainHeading,.header__navMenu>li>a{color:var(--sc-text)!important;}",
+            "h1,h2,h3,h4,.sc-text,.sc-link-primary,.sc-link-dark,.soundTitle__title,.trackItem__trackTitle,.compactTrackListItem__trackTitle,.playableTile__mainHeading,.header__navMenu>li>a.selected,.header__navMenu>li>a[aria-current='page'],.header__navMenu>li>a.active{color:var(--sc-text)!important;}",
             ".sc-text-light,.sc-text-secondary,.sc-link-light,.sc-link-secondary,.soundTitle__username,.soundTitle__uploadTime,.trackItem__username,.compactTrackListItem__userName,.playableTile__usernameHeading,.sc-ministats{color:var(--sc-muted)!important;}",
-            "a:hover,.sc-link-primary:hover,.sc-link-dark:hover,.soundTitle__title:hover,.playbackSoundBadge__titleLink:hover,.header__navMenu>li>a.selected{color:var(--sc-accent)!important;}",
+            "a:hover,.sc-link-primary:hover,.sc-link-dark:hover,.soundTitle__title:hover,.playbackSoundBadge__titleLink:hover,.header__navMenu>li>a.selected,.header__navMenu>li>a[aria-current='page'],.header__navMenu>li>a.active{color:var(--sc-accent)!important;}",
             "html[data-sc-theme='aurawave'] #content{background-image:radial-gradient(ellipse at 16% 10%,rgba(168,85,247,.10),transparent 46%),radial-gradient(ellipse at 86% 80%,rgba(34,211,238,.08),transparent 50%)!important;}",
             "html[data-sc-theme='retro'] body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:2147483640;background:repeating-linear-gradient(0deg,rgba(255,122,47,.035) 0px,rgba(255,122,47,.035) 1px,transparent 1px,transparent 3px);mix-blend-mode:screen;}",
             "html[data-sc-theme='retro'] #content{background-image:radial-gradient(ellipse at 20% 15%,rgba(255,122,47,.12),transparent 48%),radial-gradient(ellipse at 82% 85%,rgba(236,72,153,.10),transparent 52%)!important;}",
             "html[data-sc-theme='retro'] .playButton,html[data-sc-theme='retro'] .sc-button-cta{background:linear-gradient(135deg,#FF7A2F,#E6458C)!important;box-shadow:0 0 18px rgba(255,122,47,.42),0 0 32px rgba(230,69,140,.2)!important;}",
             "html[data-sc-theme='retro'] .playableTile:hover,html[data-sc-theme='retro'] .audibleTile:hover{border-color:rgba(255,122,47,.48)!important;box-shadow:0 10px 26px rgba(255,122,47,.18),0 0 16px rgba(230,69,140,.14)!important;}",
             "html[data-sc-theme='snoop'] #content{background-image:radial-gradient(ellipse at 18% 12%,rgba(245,197,66,.09),transparent 48%),radial-gradient(ellipse at 84% 78%,rgba(16,185,129,.11),transparent 52%)!important;}",
-            "html[data-sc-theme='snoop'] .header,html[data-sc-theme='snoop'] .playControls{border-color:rgba(245,197,66,.32)!important;}",
+            "html[data-sc-theme='snoop'] .header,html[data-sc-theme='snoop'] .playControls,html[data-sc-theme='snoop'] .playControls::before{border-color:rgba(245,197,66,.32)!important;}",
             "html[data-sc-theme='snoop'] .playableTile:hover,html[data-sc-theme='snoop'] .audibleTile:hover,html[data-sc-theme='snoop'] .soundList__item{border-color:rgba(245,197,66,.26)!important;}",
             "html[data-sc-theme='snoop'] .playbackTimeline__progressBar,html[data-sc-theme='snoop'] .playButton,html[data-sc-theme='snoop'] .sc-button-cta{background:linear-gradient(135deg,#F5C542,#D49B1A)!important;box-shadow:0 0 14px rgba(245,197,66,.44)!important;color:#08120D!important;}",
             "html[data-sc-theme='yandex'] #content{background-image:radial-gradient(ellipse at 22% 14%,rgba(255,204,0,.09),transparent 45%),radial-gradient(ellipse at 78% 76%,rgba(255,51,75,.09),transparent 50%)!important;}",
@@ -271,10 +372,29 @@ fn build_theme_css_script(theme: &themes::ThemeDefinition) -> String {
     } else {
         ""
     };
-    let theme_css = format!("{}{}", base_css, page_css);
+    let custom_bg_css = if t.id == "custom" {
+        let dim = (settings.custom_bg_dim.clamp(0, 90) as f32) / 100.0;
+        let blur = settings.custom_bg_blur.clamp(0, 24);
+        if let Some(data_uri) = load_custom_bg_data_uri(&settings.custom_bg_path) {
+            format!(
+                "html[data-sc-theme='custom'] body::before{{content:'';position:fixed;inset:0;z-index:-2;background-image:url(\"{}\");background-size:cover;background-position:center;background-repeat:no-repeat;filter:blur({}px);transform:scale(1.06);pointer-events:none;}}\
+                html[data-sc-theme='custom'] body::after{{content:'';position:fixed;inset:0;z-index:-1;background:rgba(10,10,14,{:.2});pointer-events:none;}}\
+                html[data-sc-theme='custom'] body,html[data-sc-theme='custom'] #app,html[data-sc-theme='custom'] #content,html[data-sc-theme='custom'] .l-container,html[data-sc-theme='custom'] .l-content,html[data-sc-theme='custom'] .l-main,html[data-sc-theme='custom'] .l-fluid-fixed,html[data-sc-theme='custom'] .l-sidebar-right,html[data-sc-theme='custom'] .stream__list,html[data-sc-theme='custom'] .searchList__item,html[data-sc-theme='custom'] .userMain__content{{background-color:transparent!important;}}\
+                html[data-sc-theme='custom'] .soundList__item,html[data-sc-theme='custom'] .sound__body,html[data-sc-theme='custom'] .sidebarModule,html[data-sc-theme='custom'] .whoToFollowModule,html[data-sc-theme='custom'] .mixedSelectionModule,html[data-sc-theme='custom'] .recentlyPlayedModule,html[data-sc-theme='custom'] .playableTile,html[data-sc-theme='custom'] .audibleTile,html[data-sc-theme='custom'] .tileGallery__sliderPanel,html[data-sc-theme='custom'] .trackItem,html[data-sc-theme='custom'] .compactTrackListItem,html[data-sc-theme='custom'] .modal__modal,html[data-sc-theme='custom'] .dropdownContent,html[data-sc-theme='custom'] .commentForm__wrapper,html[data-sc-theme='custom'] .listenEngagement,html[data-sc-theme='custom'] .queue,html[data-sc-theme='custom'] .queue__panel,html[data-sc-theme='custom'] .queueItemView{{background-color:rgba(20,20,26,0.72)!important;backdrop-filter:blur(12px)!important;-webkit-backdrop-filter:blur(12px)!important;}}",
+                data_uri, blur, dim
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let theme_css = format!("{}{}{}", base_css, page_css, custom_bg_css);
+    let dyn_accent_flag = if settings.dynamic_cover_accent { "true" } else { "false" };
     format!(
         r#"(function(){{
 if(window.top!==window)return;
+window.__scDynAccent={};
 const apply=()=>{{
   const r=document.documentElement;
   if(r){{
@@ -300,9 +420,207 @@ const apply=()=>{{
   let st=document.getElementById('aurawave-theme');
   if(!st){{st=document.createElement('style');st.id='aurawave-theme';(document.head||r).appendChild(st);}}
   st.textContent={:?};
+  if(!window.__scIfrTimer){{
+    const scDeskEmbedRemap=(idoc,id,isLight,kind)=>{{
+      try{{
+        const iroot=idoc.documentElement;
+        if(!iroot||!idoc.body)return;
+        const cState=(id==='custom'&&window.__awCustomEmbedState)?window.__awCustomEmbedState:null;
+        const key=id+'|'+(isLight?'1':'0')+'|'+(kind||'')+'|'+(cState?cState.key:'');
+        iroot.setAttribute('data-sc-embed',id);
+        if(kind)iroot.setAttribute('data-sc-embed-kind',kind);
+        else iroot.removeAttribute('data-sc-embed-kind');
+        let seen=idoc.__awEmbSeen;
+        if(!seen){{seen=new WeakMap();idoc.__awEmbSeen=seen;}}
+        const redo=key!==idoc.__awEmbKey;
+        idoc.__awEmbKey=key;
+        const all=idoc.querySelectorAll('body *');
+        const scrim=new Map();
+        const hasScrim=(el)=>{{
+          let n=0;
+          for(let p=el;p&&p!==iroot&&n<14;p=p.parentElement,n++){{
+            let v=scrim.get(p);
+            if(v===undefined){{
+              const bi=idoc.defaultView.getComputedStyle(p).backgroundImage;
+              v=bi!=='none'&&(bi.indexOf('url(')!==-1||bi.indexOf('rgba(0, 0, 0')!==-1||bi.indexOf('rgb(0, 0, 0')!==-1);
+              scrim.set(p,v);
+            }}
+            if(v)return true;
+          }}
+          return false;
+        }};
+        for(let i=0;i<all.length;i++){{
+          const e=all[i];
+          if(!redo&&seen.has(e))continue;
+          seen.set(e,1);
+          if(e.tagName==='IMG'||e.tagName==='VIDEO'||e.tagName==='SCRIPT'||e.tagName==='STYLE'||e.tagName==='SVG')continue;
+          if(id==='original'){{
+            if(e.__scEmb){{e.style.removeProperty('background-color');e.style.removeProperty('color');e.__scEmb=0;}}
+            continue;
+          }}
+          const cs=idoc.defaultView.getComputedStyle(e);
+          const m=cs.backgroundColor.match(/[\d.]+/g);
+          if(m&&m.length>=3){{
+            const a=m.length>3?parseFloat(m[3]):1;
+            const mx=Math.max(+m[0],+m[1],+m[2]);
+            const mn=Math.min(+m[0],+m[1],+m[2]);
+            if(a>0.3&&((mx<90)||(isLight&&mn>220))){{
+              const isRootWrap=e.id==='root'||e.id==='app'||e.parentElement===idoc.body;
+              const isOuterCard=kind==='credit-tracker'&&!e.parentElement?.closest('.MuiCard-root,.MuiPaper-root');
+              const surf=isLight?(mn<248):(mx>=28);
+              let v;
+              if(kind==='home-sdui'&&(isRootWrap||(e.tagName==='MAIN'&&!e.matches('.MuiCard-root,.MuiPaper-root'))||(!surf&&!e.matches('.MuiCard-root,.MuiPaper-root')))){{
+                v='transparent';
+              }}else if(kind==='credit-tracker'&&(isRootWrap||(isOuterCard&&e.matches('.MuiCard-root,.MuiPaper-root')))){{
+                v='transparent';
+              }}else if(id==='custom'){{
+                const cRgb=cState&&cState.tintRgb?cState.tintRgb:'var(--sc-bg-rgb)';
+                const cOp=cState&&typeof cState.cardOpacity==='number'?cState.cardOpacity:0.55;
+                v=surf?('rgba('+cRgb+','+cOp+')'):'transparent';
+              }}else if(kind==='credit-tracker'){{
+                v=surf?'var(--sc-surface-2)':'transparent';
+              }}else{{
+                v=surf?'var(--sc-surface)':'var(--sc-bg)';
+                if(a<0.97)v='rgba(var(--sc-bg-rgb),'+a+')';
+              }}
+              e.style.setProperty('background-color',v,'important');
+              e.__scEmb=1;
+            }}
+          }}
+          if(isLight){{
+            const c=cs.color.match(/[\d.]+/g);
+            if(c&&c.length>=3){{
+              const ca=c.length>3?parseFloat(c[3]):1;
+              const mn=Math.min(+c[0],+c[1],+c[2]);
+              if(ca>0.3&&mn>120&&!hasScrim(e)){{
+                e.style.setProperty('color',(ca<0.85||mn<200)?'var(--sc-muted)':'var(--sc-text)','important');
+                e.__scEmb=1;
+              }}
+            }}
+          }}
+          if(e.tagName==='BUTTON'||e.tagName==='A'||e.getAttribute('role')==='button'){{
+            const fm=idoc.defaultView.getComputedStyle(e).backgroundColor.match(/[\d.]+/g);
+            if(fm&&fm.length>=3){{
+              const fa=fm.length>3?parseFloat(fm[3]):1;
+              const flum=(+fm[0]*299+ +fm[1]*587+ +fm[2]*114)/1000;
+              if(fa>0.5&&flum>180){{
+                e.style.setProperty('color','#18181b','important');
+                e.__scEmb=1;
+                e.querySelectorAll('span,p,div,svg').forEach(ch=>{{
+                  ch.style.setProperty('color','#18181b','important');
+                  ch.__scEmb=1;
+                }});
+              }}
+            }}
+          }}
+        }}
+      }}catch(_){{}}
+    }};
+    const fixIfr=()=>{{
+      const rt=document.documentElement;
+      const d=rt.dataset;
+      const id=d.scTheme||'original';
+      const isLight=d.scDark==='0';
+      if(id!=='original'){{
+        const want=isLight?'light':'dark';
+        document.querySelectorAll('iframe[src*="theme="]').forEach(f=>{{
+          const s=f.getAttribute('src')||'';
+          const n=s.replace(/([?&])theme=(dark|light)/,'$1theme='+want);
+          if(n!==s)f.setAttribute('src',n);
+        }});
+      }}
+      const g=(k)=>rt.style.getPropertyValue(k).trim();
+      const bg=g('--sc-bg'),bgRgb=g('--sc-bg-rgb'),surf=g('--sc-surface'),surf2=g('--sc-surface-2'),
+            brd=g('--sc-border'),txt=g('--sc-text'),mut=g('--sc-muted'),acc=g('--sc-accent'),
+            accRgb=g('--sc-accent-rgb'),accTxt=g('--sc-accent-text')||'#fff',hov=g('--sc-hover');
+      const isCustom=id==='custom';
+      const css=id==='original'?'':(
+        ':root,html,body{{--sc-bg:'+bg+';--sc-bg-rgb:'+bgRgb+';--sc-surface:'+surf+';--sc-surface-2:'+surf2+
+        ';--sc-border:'+brd+';--sc-text:'+txt+';--sc-muted:'+mut+';--sc-accent:'+acc+';--sc-accent-rgb:'+accRgb+
+        ';--sc-accent-text:'+accTxt+';--sc-hover:'+hov+';background-color:transparent'+
+        '!important;color:var(--sc-text)!important;color-scheme:'+(isLight?'light':'dark')+';}}'+
+        '.sdui-carousel-nav-overlay{{background:'+(isCustom?'transparent':'linear-gradient(90deg,rgba(var(--sc-bg-rgb),0) 0%,rgba(var(--sc-bg-rgb),.92) 70%,var(--sc-bg) 100%)')+'!important;}}'
+      );
+      document.querySelectorAll('iframe.webiEmbeddedModuleIframe,iframe[src*="/n/embeds/"]').forEach(f=>{{
+        try{{
+          const idoc=f.contentDocument;
+          if(!idoc||!idoc.documentElement)return;
+          const src=f.getAttribute('src')||'';
+          const isCredit=src.includes('credit-tracker');
+          const isHome=src.includes('home-sdui');
+          const kind=isCredit?'credit-tracker':(isHome?'home-sdui':'');
+          const homeCss=isHome&&id!=='original'?(
+            'html,body,#root,#app,main,body>div:first-child{{background:transparent!important;background-color:transparent!important;background-image:none!important;}}'
+          ):'';
+          const creditCss=isCredit?(
+            'html,body,#root,#app,body>div:first-child{{margin:0!important;padding:0!important;width:100%!important;box-sizing:border-box!important;overflow-x:hidden!important;background:transparent!important;background-color:transparent!important;background-image:none!important;}}'+
+            '.MuiCard-root,.MuiPaper-root{{width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;box-sizing:border-box!important;border-radius:10px!important;background-color:'+(id==='original'?'':'transparent')+'!important;box-shadow:none!important;}}'+
+            '.MuiCardContent-root,body>div:first-child:not(:has(.MuiCardContent-root)){{padding:12px!important;margin:0!important;width:100%!important;box-sizing:border-box!important;}}'+
+            'a,button{{max-width:100%!important;min-width:0!important;white-space:normal!important;overflow-wrap:anywhere!important;line-height:1.25!important;box-sizing:border-box!important;}}'
+          ):'';
+          const fullCss=css+homeCss+creditCss;
+          let ist=idoc.getElementById('aw-ifr-theme');
+          if(!ist){{ist=idoc.createElement('style');ist.id='aw-ifr-theme';(idoc.head||idoc.documentElement).appendChild(ist);}}
+          if(ist.textContent!==fullCss)ist.textContent=fullCss;
+          scDeskEmbedRemap(idoc,id,isLight,kind);
+        }}catch(_){{}}
+      }});
+    }};
+    window.__awFixIfr=fixIfr;
+    fixIfr();
+    window.__scIfrTimer=setInterval(fixIfr,700);
+  }}else if(window.__awFixIfr){{
+    window.__awFixIfr();
+  }}
+  if(window.__scDynAccent&&!window.__scDynAccentTimer){{
+    let lastSrc='';
+    const sample=()=>{{
+      if(!window.__scDynAccent)return;
+      try{{
+        const el=document.querySelector('.playbackSoundBadge__avatar .sc-artwork, .playbackSoundBadge__avatar img, .playbackSoundBadge__avatar span[style*="background-image"]');
+        if(!el)return;
+        let src='';
+        if(el.tagName==='IMG')src=el.currentSrc||el.src||'';
+        else{{const bg=getComputedStyle(el).backgroundImage||'';const m=bg.match(/url\(["']?([^"')]+)["']?\)/);if(m)src=m[1];}}
+        if(!src||src===lastSrc)return;
+        lastSrc=src;
+        const img=new Image();
+        img.crossOrigin='anonymous';
+        img.onload=()=>{{
+          try{{
+            const c=document.createElement('canvas');c.width=16;c.height=16;
+            const ctx=c.getContext('2d');if(!ctx)return;
+            ctx.drawImage(img,0,0,16,16);
+            const d=ctx.getImageData(0,0,16,16).data;
+            let rs=0,gs=0,bs=0,cnt=0;
+            for(let i=0;i<d.length;i+=4){{
+              const r0=d[i],g0=d[i+1],b0=d[i+2],a0=d[i+3];
+              if(a0<128)continue;
+              const mx=Math.max(r0,g0,b0),mn=Math.min(r0,g0,b0);
+              if(mx<35||mn>235)continue;
+              const sat=(mx-mn)/Math.max(1,mx);
+              const w=0.5+sat*2.0;
+              rs+=r0*w;gs+=g0*w;bs+=b0*w;cnt+=w;
+            }}
+            if(cnt<1)return;
+            const rr=Math.round(rs/cnt),gg=Math.round(gs/cnt),bb=Math.round(bs/cnt);
+            const lum=(rr*299+gg*587+bb*114)/1000;
+            const root=document.documentElement;
+            root.style.setProperty('--sc-accent','rgb('+rr+','+gg+','+bb+')');
+            root.style.setProperty('--sc-accent-rgb',rr+','+gg+','+bb);
+            root.style.setProperty('--sc-accent-text',lum>175?'#06131a':'#ffffff');
+          }}catch(_e){{}}
+        }};
+        img.src=src;
+      }}catch(_e){{}}
+    }};
+    sample();
+    window.__scDynAccentTimer=setInterval(sample,2500);
+  }}
 }};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',apply);else apply();
 }})();"#,
+        dyn_accent_flag,
         t.id,
         if is_light { "0" } else { "1" },
         if is_light { "light" } else { "dark" },
@@ -525,7 +843,7 @@ fn build_tray(proxy: &EventLoopProxy<UserEvent>, initial_state: &AppState) -> Op
     })
 }
 
-fn build_theme_menu(active_id: &str) -> (Menu, Vec<(MenuId, &'static str)>) {
+fn build_theme_menu(active_id: &str) -> (Menu, Vec<(MenuId, &'static str)>, MenuId) {
     let menu = Menu::new();
     let mut theme_ids = Vec::new();
     for theme in themes::THEMES {
@@ -534,7 +852,11 @@ fn build_theme_menu(active_id: &str) -> (Menu, Vec<(MenuId, &'static str)>) {
         theme_ids.push((item.id().clone(), theme.id));
         let _ = menu.append(&item);
     }
-    (menu, theme_ids)
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let studio_item = MenuItem::new("Custom Theme Studio...", true, None);
+    let studio_id = studio_item.id().clone();
+    let _ = menu.append(&studio_item);
+    (menu, theme_ids, studio_id)
 }
 
 struct SettingsMenuEntries {
@@ -544,6 +866,11 @@ struct SettingsMenuEntries {
     fullscreen_id: MenuId,
     borderless_id: MenuId,
     theme_ids: Vec<(MenuId, &'static str)>,
+    bg_pick_id: MenuId,
+    bg_clear_id: MenuId,
+    dyn_accent_id: MenuId,
+    bg_dim_ids: Vec<(MenuId, u8)>,
+    bg_blur_ids: Vec<(MenuId, u8)>,
     pin_id: MenuId,
     clean_id: MenuId,
     close_to_tray_id: MenuId,
@@ -584,6 +911,33 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         theme_ids.push((item.id().clone(), theme.id));
         let _ = theme_sub.append(&item);
     }
+
+    let bg_sub = Submenu::new("Background & Accent", true);
+    let bg_pick_item = MenuItem::new("Pick Background Image...", true, None);
+    let bg_clear_item = MenuItem::new("Clear Background Image", !st.settings.custom_bg_path.is_empty(), None);
+    let dyn_accent_item = CheckMenuItem::new("Dynamic Cover Accent", true, st.settings.dynamic_cover_accent, None);
+    let dim_sub = Submenu::new("Background Dim", true);
+    let mut bg_dim_ids = Vec::new();
+    for (label, val) in [("Low (35%)", 35u8), ("Medium (55%)", 55u8), ("High (75%)", 75u8)] {
+        let item = CheckMenuItem::new(label, true, st.settings.custom_bg_dim == val, None);
+        bg_dim_ids.push((item.id().clone(), val));
+        let _ = dim_sub.append(&item);
+    }
+    let blur_sub = Submenu::new("Background Blur", true);
+    let mut bg_blur_ids = Vec::new();
+    for (label, val) in [("None (0px)", 0u8), ("Low (4px)", 4u8), ("Medium (8px)", 8u8), ("High (16px)", 16u8)] {
+        let item = CheckMenuItem::new(label, true, st.settings.custom_bg_blur == val, None);
+        bg_blur_ids.push((item.id().clone(), val));
+        let _ = blur_sub.append(&item);
+    }
+    let _ = bg_sub.append(&bg_pick_item);
+    let _ = bg_sub.append(&bg_clear_item);
+    let _ = bg_sub.append(&PredefinedMenuItem::separator());
+    let _ = bg_sub.append(&dyn_accent_item);
+    let _ = bg_sub.append(&dim_sub);
+    let _ = bg_sub.append(&blur_sub);
+    let _ = theme_sub.append(&PredefinedMenuItem::separator());
+    let _ = theme_sub.append(&bg_sub);
 
     let pin_item = CheckMenuItem::new("Always on Top", true, st.settings.always_on_top, None);
     let clean_item = CheckMenuItem::new(
@@ -703,6 +1057,11 @@ fn build_settings_menu(st: &AppState) -> SettingsMenuEntries {
         fullscreen_id: fs_item.id().clone(),
         borderless_id: bl_item.id().clone(),
         theme_ids,
+        bg_pick_id: bg_pick_item.id().clone(),
+        bg_clear_id: bg_clear_item.id().clone(),
+        dyn_accent_id: dyn_accent_item.id().clone(),
+        bg_dim_ids,
+        bg_blur_ids,
         pin_id: pin_item.id().clone(),
         clean_id: clean_item.id().clone(),
         close_to_tray_id: tray_item.id().clone(),
@@ -737,6 +1096,20 @@ fn sync_toolbar_state(toolbar_webview: &WebView, st: &AppState) {
     }
 }
 
+fn sync_studio_toolbar_prefs(content_webview: &WebView, st: &AppState) {
+    let prefs = serde_json::json!({
+        "height": st.settings.toolbar_height.clamp(32, 64),
+        "customBgEnabled": st.settings.toolbar_custom_bg_enabled,
+        "customBg": if st.settings.toolbar_custom_bg.is_empty() { "#202024" } else { &st.settings.toolbar_custom_bg },
+        "size": settings::normalize_toolbar_size(&st.settings.toolbar_size),
+    });
+    let script = format!(
+        "window.__awSetToolbarPrefs?window.__awSetToolbarPrefs({}):(window.__awToolbarPrefs={});",
+        prefs, prefs
+    );
+    let _ = content_webview.evaluate_script(&script);
+}
+
 fn update_layout(
     window: &Window,
     toolbar_webview: &WebView,
@@ -746,7 +1119,13 @@ fn update_layout(
     let size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_visible = st.settings.show_toolbar && !st.mini_mode && !st.fullscreen && !st.lyrics_page_open;
-    let bounds = toolbar::compute_webview_bounds(size.width, size.height, scale, toolbar_visible);
+    let bounds = toolbar::compute_webview_bounds_with_height(
+        size.width,
+        size.height,
+        scale,
+        toolbar_visible,
+        st.settings.toolbar_height as f64,
+    );
 
     let _ = toolbar_webview.set_bounds(bounds.toolbar);
     let _ = toolbar_webview.set_visible(bounds.show_toolbar);
@@ -772,7 +1151,7 @@ fn handle_theme_selection(
     }));
     apply_dwm_theme(window, t);
 
-    let js = build_theme_css_script(t);
+    let js = build_theme_css_script(t, &st.settings);
     let _ = content_wv.evaluate_script(&js);
     sync_toolbar_state(toolbar_wv, st);
 }
@@ -899,6 +1278,23 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
         },
         #[serde(rename = "openMyWave")]
         OpenMyWave,
+        #[serde(rename = "setToolbarPrefs")]
+        SetToolbarPrefs {
+            #[serde(default)]
+            height: Option<u16>,
+            #[serde(default, rename = "customBgEnabled")]
+            custom_bg_enabled: Option<bool>,
+            #[serde(default, rename = "customBg")]
+            custom_bg: Option<String>,
+            #[serde(default)]
+            size: Option<String>,
+            #[serde(default)]
+            reset: bool,
+        },
+        #[serde(rename = "openToolbarEditor")]
+        OpenToolbarEditor,
+        #[serde(rename = "getToolbarPrefs")]
+        GetToolbarPrefs,
     }
 
     if let Ok(m) = serde_json::from_str::<Msg>(body) {
@@ -924,6 +1320,21 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
             Msg::OpenRegionSettings => Some(UserEvent::OpenRegionSettings),
             Msg::SetTheme { theme_id } => Some(UserEvent::SetTheme(theme_id)),
             Msg::OpenMyWave => Some(UserEvent::OpenMyWave),
+            Msg::SetToolbarPrefs {
+                height,
+                custom_bg_enabled,
+                custom_bg,
+                size,
+                reset,
+            } => Some(UserEvent::SetToolbarPrefs {
+                height,
+                custom_bg_enabled,
+                custom_bg,
+                size,
+                reset,
+            }),
+            Msg::OpenToolbarEditor => Some(UserEvent::OpenToolbarEditor),
+            Msg::GetToolbarPrefs => Some(UserEvent::GetToolbarPrefs),
         }
     } else {
         None
@@ -1128,7 +1539,13 @@ fn main() {
     let win_size = window.inner_size();
     let scale = window.scale_factor();
     let toolbar_visible = st.settings.show_toolbar && !st.mini_mode && !st.fullscreen && !st.lyrics_page_open;
-    let bounds = toolbar::compute_webview_bounds(win_size.width, win_size.height, scale, toolbar_visible);
+    let bounds = toolbar::compute_webview_bounds_with_height(
+        win_size.width,
+        win_size.height,
+        scale,
+        toolbar_visible,
+        st.settings.toolbar_height as f64,
+    );
 
     let mut web_context = WebContext::new(Some(settings::AppSettings::webview_data_folder()));
     let mut toolbar_context = WebContext::new(Some(settings::AppSettings::webview_toolbar_data_folder()));
@@ -1154,7 +1571,7 @@ fn main() {
         st.settings.block_ads || st.settings.hide_upsell_banners,
     ));
 
-    let theme_script = build_theme_css_script(st.theme);
+    let theme_script = build_theme_css_script(st.theme, &st.settings);
     let adblock_script = adblock::build_dom_adblock_script(
         st.settings.block_ads,
         st.settings.hide_upsell_banners,
@@ -1185,6 +1602,7 @@ fn main() {
         .with_initialization_script(toolbar::DESKTOP_BRIDGE_JS)
         .with_initialization_script(lyrics::OVERLAY_JS)
         .with_initialization_script(audio_fx::AUDIO_FX_JS)
+        .with_initialization_script(CUSTOM_THEME_STUDIO_JS)
         .with_ipc_handler(move |req| {
             let body = req.body().to_string();
             if let Some(ev) = parse_content_ipc(&body) {
@@ -1226,8 +1644,10 @@ fn main() {
 
     apply_webview_zoom(&content_wv, st.settings.zoom_factor);
     sync_toolbar_state(&toolbar_wv, &st);
+    sync_studio_toolbar_prefs(&content_wv, &st);
 
     let mut active_theme_ids: Vec<(MenuId, &'static str)> = Vec::new();
+    let mut active_custom_studio_id: Option<MenuId> = None;
     let mut active_settings_entries: Option<SettingsMenuEntries> = None;
 
     event_loop.run(move |event, _, control_flow| {
@@ -1392,6 +1812,44 @@ fn main() {
                     show_and_focus(&window);
                     let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
                 }
+                UserEvent::SetToolbarPrefs {
+                    height,
+                    custom_bg_enabled,
+                    custom_bg,
+                    size,
+                    reset,
+                } => {
+                    if reset {
+                        st.settings.toolbar_height = 38;
+                        st.settings.toolbar_custom_bg_enabled = false;
+                        st.settings.toolbar_custom_bg.clear();
+                        st.settings.toolbar_size = "m".to_string();
+                    } else {
+                        if let Some(h) = height {
+                            st.settings.toolbar_height = h.clamp(32, 64);
+                        }
+                        if let Some(en) = custom_bg_enabled {
+                            st.settings.toolbar_custom_bg_enabled = en;
+                        }
+                        if let Some(bg) = custom_bg {
+                            st.settings.toolbar_custom_bg = bg.trim().to_string();
+                        }
+                        if let Some(sz) = size {
+                            st.settings.toolbar_size = settings::normalize_toolbar_size(&sz).to_string();
+                        }
+                    }
+                    st.settings.save();
+                    update_layout(&window, &toolbar_wv, &content_wv, &st);
+                    sync_toolbar_state(&toolbar_wv, &st);
+                    sync_studio_toolbar_prefs(&content_wv, &st);
+                }
+                UserEvent::OpenToolbarEditor => {
+                    show_and_focus(&window);
+                    let _ = toolbar_wv.evaluate_script("window.__tbOpenEditor&&window.__tbOpenEditor();");
+                }
+                UserEvent::GetToolbarPrefs => {
+                    sync_studio_toolbar_prefs(&content_wv, &st);
+                }
                 UserEvent::Shortcut(name) => {
                     handle_shortcut(
                         &name,
@@ -1488,6 +1946,12 @@ fn main() {
                                 }
                             }
                         }
+                    }
+                    if active_custom_studio_id.as_ref().is_some_and(|cid| *cid == ev.id) {
+                        sync_studio_toolbar_prefs(&content_wv, &st);
+                        let _ = content_wv.evaluate_script(
+                            "window.__awToggleCustomStudio?window.__awToggleCustomStudio():(window.__awOpenCustomStudio&&window.__awOpenCustomStudio());",
+                        );
                     }
                     for (t_id, theme_name) in &active_theme_ids {
                         if ev.id == *t_id {
@@ -1626,6 +2090,50 @@ fn main() {
                                 }
                             }
                             if !handled {
+                                if ev.id == se.bg_pick_id {
+                                    if let Some(path) = pick_background_image() {
+                                        st.settings.custom_bg_path = path;
+                                        handle_theme_selection(&window, &toolbar_wv, &content_wv, &mut st, "custom");
+                                    }
+                                    handled = true;
+                                } else if ev.id == se.bg_clear_id {
+                                    st.settings.custom_bg_path.clear();
+                                    st.settings.save();
+                                    let js = build_theme_css_script(st.theme, &st.settings);
+                                    let _ = content_wv.evaluate_script(&js);
+                                    handled = true;
+                                } else if ev.id == se.dyn_accent_id {
+                                    st.settings.dynamic_cover_accent = !st.settings.dynamic_cover_accent;
+                                    st.settings.save();
+                                    let js = build_theme_css_script(st.theme, &st.settings);
+                                    let _ = content_wv.evaluate_script(&js);
+                                    handled = true;
+                                } else {
+                                    for (d_id, val) in &se.bg_dim_ids {
+                                        if ev.id == *d_id {
+                                            st.settings.custom_bg_dim = *val;
+                                            st.settings.save();
+                                            let js = build_theme_css_script(st.theme, &st.settings);
+                                            let _ = content_wv.evaluate_script(&js);
+                                            handled = true;
+                                            break;
+                                        }
+                                    }
+                                    if !handled {
+                                        for (b_id, val) in &se.bg_blur_ids {
+                                            if ev.id == *b_id {
+                                                st.settings.custom_bg_blur = *val;
+                                                st.settings.save();
+                                                let js = build_theme_css_script(st.theme, &st.settings);
+                                                let _ = content_wv.evaluate_script(&js);
+                                                handled = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !handled {
                                 for (t_id, theme_name) in &se.theme_ids {
                                     if ev.id == *t_id {
                                         handle_theme_selection(&window, &toolbar_wv, &content_wv, &mut st, theme_name);
@@ -1687,8 +2195,23 @@ fn main() {
                     toolbar::ToolbarAction::OpenMyWave => {
                         let _ = content_wv.evaluate_script("window.__scOpenMyWave&&window.__scOpenMyWave();");
                     }
+                    toolbar::ToolbarAction::OpenCustomStudio => {
+                        sync_studio_toolbar_prefs(&content_wv, &st);
+                        let _ = content_wv.evaluate_script(
+                            "window.__awToggleCustomStudio?window.__awToggleCustomStudio():(window.__awOpenCustomStudio&&window.__awOpenCustomStudio());",
+                        );
+                    }
+                    toolbar::ToolbarAction::SetToolbarSize { size } => {
+                        st.settings.toolbar_size = settings::normalize_toolbar_size(&size).to_string();
+                        st.settings.save();
+                        sync_toolbar_state(&toolbar_wv, &st);
+                        sync_studio_toolbar_prefs(&content_wv, &st);
+                    }
+                    toolbar::ToolbarAction::Ready => {
+                        sync_toolbar_state(&toolbar_wv, &st);
+                    }
                     toolbar::ToolbarAction::ShowThemeMenu { x, y } => {
-                        let (menu, ids) = build_theme_menu(st.theme.id);
+                        let (menu, ids, studio_id) = build_theme_menu(st.theme.id);
                         unsafe {
                             let _ = menu.show_context_menu_for_hwnd(
                                 window.hwnd() as isize,
@@ -1696,6 +2219,7 @@ fn main() {
                             );
                         }
                         active_theme_ids = ids;
+                        active_custom_studio_id = Some(studio_id);
                     }
                     toolbar::ToolbarAction::ToggleMini => {
                         handle_mini_toggle(&window, &toolbar_wv, &content_wv, &mut st);
@@ -1837,6 +2361,34 @@ mod tests {
             _ => panic!("Expected OpenMyWave"),
         }
 
+        let tb_msg = r##"{"type":"setToolbarPrefs","height":50,"customBgEnabled":true,"customBg":"#112233","size":"l"}"##;
+        match parse_content_ipc(tb_msg) {
+            Some(UserEvent::SetToolbarPrefs {
+                height,
+                custom_bg_enabled,
+                custom_bg,
+                size,
+                reset,
+            }) => {
+                assert_eq!(height, Some(50));
+                assert_eq!(custom_bg_enabled, Some(true));
+                assert_eq!(custom_bg.as_deref(), Some("#112233"));
+                assert_eq!(size.as_deref(), Some("l"));
+                assert!(!reset);
+            }
+            _ => panic!("Expected SetToolbarPrefs"),
+        }
+
+        match parse_content_ipc(r#"{"type":"openToolbarEditor"}"#) {
+            Some(UserEvent::OpenToolbarEditor) => {}
+            _ => panic!("Expected OpenToolbarEditor"),
+        }
+
+        match parse_content_ipc(r#"{"type":"getToolbarPrefs"}"#) {
+            Some(UserEvent::GetToolbarPrefs) => {}
+            _ => panic!("Expected GetToolbarPrefs"),
+        }
+
         assert!(parse_content_ipc("invalid json").is_none());
         assert!(parse_content_ipc(r#"{"type":"unknown"}"#).is_none());
     }
@@ -1871,11 +2423,16 @@ mod tests {
     #[test]
     fn test_theme_and_audio_scripts() {
         let theme = themes::get_theme("aurawave");
-        let script = build_theme_css_script(theme);
+        let script = build_theme_css_script(theme, &settings::AppSettings::default());
         assert!(script.contains("--sc-toolbar"));
         assert!(script.contains("--sc-accent"));
         assert!(script.contains("aurawave-theme"));
+        assert!(script.contains("aw-ifr-theme"));
+        assert!(script.contains("scDeskEmbedRemap"));
         assert!(script.contains("playbackSoundBadge__showQueue"));
+        assert!(script.contains(".mobileApps"));
+        assert!(script.contains(".l-footer"));
+        assert!(script.contains(".localeSelector"));
 
         let hq_true = build_audio_quality_script(true);
         assert!(hq_true.contains("window.__scHqAudio=true;"));
@@ -1885,9 +2442,9 @@ mod tests {
 
     #[test]
     fn test_menu_builders() {
-        let (theme_menu, theme_ids) = build_theme_menu("aurawave");
+        let (theme_menu, theme_ids, _studio_id) = build_theme_menu("aurawave");
         assert_eq!(theme_ids.len(), themes::THEMES.len());
-        assert_eq!(theme_menu.items().len(), themes::THEMES.len());
+        assert_eq!(theme_menu.items().len(), themes::THEMES.len() + 2);
 
         let st = AppState::new(settings::AppSettings::default());
         let settings_entries = build_settings_menu(&st);

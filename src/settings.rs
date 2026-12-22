@@ -33,6 +33,30 @@ pub struct AppSettings {
     pub discord_rpc_enabled: bool,
     #[serde(default = "default_true")]
     pub global_hotkeys_enabled: bool,
+    #[serde(default)]
+    pub custom_bg_path: String,
+    #[serde(default = "default_bg_dim")]
+    pub custom_bg_dim: u8,
+    #[serde(default = "default_bg_blur")]
+    pub custom_bg_blur: u8,
+    #[serde(default)]
+    pub dynamic_cover_accent: bool,
+    #[serde(default = "default_toolbar_height")]
+    pub toolbar_height: u16,
+    #[serde(default)]
+    pub toolbar_custom_bg_enabled: bool,
+    #[serde(default)]
+    pub toolbar_custom_bg: String,
+    #[serde(default = "default_toolbar_size")]
+    pub toolbar_size: String,
+}
+
+fn default_toolbar_height() -> u16 {
+    38
+}
+
+fn default_toolbar_size() -> String {
+    "m".to_string()
 }
 
 fn default_auto_unlock() -> bool {
@@ -41,6 +65,14 @@ fn default_auto_unlock() -> bool {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_bg_dim() -> u8 {
+    55
+}
+
+fn default_bg_blur() -> u8 {
+    8
 }
 
 impl Default for AppSettings {
@@ -71,6 +103,14 @@ impl Default for AppSettings {
             auto_region_unlock: true,
             discord_rpc_enabled: true,
             global_hotkeys_enabled: true,
+            custom_bg_path: String::new(),
+            custom_bg_dim: default_bg_dim(),
+            custom_bg_blur: default_bg_blur(),
+            dynamic_cover_accent: false,
+            toolbar_height: default_toolbar_height(),
+            toolbar_custom_bg_enabled: false,
+            toolbar_custom_bg: String::new(),
+            toolbar_size: default_toolbar_size(),
         }
     }
 }
@@ -123,6 +163,12 @@ impl AppSettings {
                 parsed.dpi_bypass_mode = normalize_dpi_bypass_mode(&parsed.dpi_bypass_mode).to_string();
                 parsed.custom_proxy = parsed.custom_proxy.trim().to_string();
                 parsed.proxy_scope = normalize_proxy_scope(&parsed.proxy_scope).to_string();
+                parsed.custom_bg_path = parsed.custom_bg_path.trim().to_string();
+                parsed.custom_bg_dim = parsed.custom_bg_dim.clamp(0, 90);
+                parsed.custom_bg_blur = parsed.custom_bg_blur.clamp(0, 24);
+                parsed.toolbar_height = parsed.toolbar_height.clamp(32, 64);
+                parsed.toolbar_custom_bg = parsed.toolbar_custom_bg.trim().to_string();
+                parsed.toolbar_size = normalize_toolbar_size(&parsed.toolbar_size).to_string();
                 return parsed;
             }
         }
@@ -146,6 +192,14 @@ pub fn normalize_dpi_bypass_mode(raw: &str) -> &'static str {
         "tcp_split" | "tcpsplit" => "tcp_split",
         "off" | "direct" => "off",
         _ => "auto",
+    }
+}
+
+pub fn normalize_toolbar_size(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "s" => "s",
+        "l" => "l",
+        _ => "m",
     }
 }
 

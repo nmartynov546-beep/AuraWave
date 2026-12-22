@@ -21,20 +21,22 @@ pub struct WebViewBounds {
     pub toolbar_px: u32,
 }
 
-/// Compute exact physical pixel bounds for the top 38px toolbar and bottom content WebView.
-pub fn compute_webview_bounds(
+/// Compute exact physical pixel bounds for the top toolbar and bottom content WebView.
+pub fn compute_webview_bounds_with_height(
     win_width: u32,
     win_height: u32,
     scale_factor: f64,
     toolbar_visible: bool,
+    toolbar_height_logical: f64,
 ) -> WebViewBounds {
     let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
         scale_factor
     } else {
         1.0
     };
+    let h_logical = toolbar_height_logical.clamp(32.0, 64.0);
     let toolbar_px = if toolbar_visible {
-        ((TOOLBAR_HEIGHT_LOGICAL * scale).round() as u32).min(win_height)
+        ((h_logical * scale).round() as u32).min(win_height)
     } else {
         0
     };
@@ -51,6 +53,22 @@ pub fn compute_webview_bounds(
         show_toolbar: toolbar_visible && toolbar_px > 0,
         toolbar_px,
     }
+}
+
+/// Compute exact physical pixel bounds for the top 38px toolbar and bottom content WebView.
+pub fn compute_webview_bounds(
+    win_width: u32,
+    win_height: u32,
+    scale_factor: f64,
+    toolbar_visible: bool,
+) -> WebViewBounds {
+    compute_webview_bounds_with_height(
+        win_width,
+        win_height,
+        scale_factor,
+        toolbar_visible,
+        TOOLBAR_HEIGHT_LOGICAL,
+    )
 }
 
 fn rgb_hex(c: Rgb) -> String {
@@ -95,6 +113,10 @@ pub struct ToolbarState {
     pub always_on_top: bool,
     pub borderless: bool,
     pub maximized: bool,
+    pub toolbar_height: u16,
+    pub toolbar_custom_bg_enabled: bool,
+    pub toolbar_custom_bg: String,
+    pub toolbar_size: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -124,6 +146,12 @@ pub enum ToolbarAction {
     ToggleAudioFx,
     #[serde(rename = "openMyWave")]
     OpenMyWave,
+    #[serde(rename = "openCustomStudio")]
+    OpenCustomStudio,
+    #[serde(rename = "setToolbarSize")]
+    SetToolbarSize { size: String },
+    #[serde(rename = "ready")]
+    Ready,
     #[serde(rename = "showThemeMenu")]
     ShowThemeMenu { x: f64, y: f64 },
     #[serde(rename = "toggleMini")]
@@ -246,6 +274,25 @@ mod tests {
             Some(ToolbarAction::OpenMyWave)
         );
         assert_eq!(
+            parse_toolbar_action(r#"{"action":"openCustomStudio"}"#),
+            Some(ToolbarAction::OpenCustomStudio)
+        );
+        assert_eq!(
+            parse_toolbar_action(r#"{"action":"setToolbarSize","size":"l"}"#),
+            Some(ToolbarAction::SetToolbarSize {
+                size: "l".to_string()
+            })
+        );
+        assert_eq!(
+            parse_toolbar_action(r#"{"action":"ready"}"#),
+            Some(ToolbarAction::Ready)
+        );
+        let b_tall = compute_webview_bounds_with_height(1280, 820, 1.0, true, 54.0);
+        assert_eq!(b_tall.toolbar_px, 54);
+        assert_eq!(b_tall.content.size, Size::Physical(PhysicalSize::new(1280, 766)));
+        let b_clamped = compute_webview_bounds_with_height(1280, 820, 1.0, true, 120.0);
+        assert_eq!(b_clamped.toolbar_px, 64);
+        assert_eq!(
             parse_toolbar_action(r#"{"action":"toggleLyrics"}"#),
             Some(ToolbarAction::ToggleLyrics)
         );
@@ -271,6 +318,10 @@ mod tests {
             always_on_top: false,
             borderless: false,
             maximized: false,
+            toolbar_height: 38,
+            toolbar_custom_bg_enabled: false,
+            toolbar_custom_bg: String::new(),
+            toolbar_size: "m".to_string(),
         };
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains("#a855f7"));

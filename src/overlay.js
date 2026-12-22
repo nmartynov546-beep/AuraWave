@@ -235,6 +235,7 @@
   const waveBtnSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12c2-4 4-4 6 0s4 4 6 0 4-4 6 0"/><path d="M6 17c1.5-2.5 3-2.5 4.5 0s3 2.5 4.5 0"/></svg>';
   const globeSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
   const paletteSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".8" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".8" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".8" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".8" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6Z"/></svg>';
+  const bgSyncSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-4.5-4.5L6 20"/></svg>';
   const heartSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 12.6 12 20l-7.5-7.4a5 5 0 0 1 7.1-7.1l.4.4.4-.4a5 5 0 0 1 7.1 7.1Z"/></svg>';
   const prevSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="5" width="2.8" height="14" rx="1.4"/><path d="M18.6 5.6a1.1 1.1 0 0 1 1.7.93v10.94a1.1 1.1 0 0 1-1.7.93L9.4 13a1.1 1.1 0 0 1 0-1.86l9.2-5.54Z"/></svg>';
   const nextSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="17.2" y="5" width="2.8" height="14" rx="1.4"/><path d="M5.4 5.6a1.1 1.1 0 0 0-1.7.93v10.94a1.1 1.1 0 0 0 1.7.93L14.6 13a1.1 1.1 0 0 0 0-1.86L5.4 5.6Z"/></svg>';
@@ -246,7 +247,7 @@
   const css = document.createElement('style');
   css.textContent = `
   #scl-panel,#scl-panel *,#scl-page,#scl-page *{box-sizing:border-box}
-  #scl-panel{position:fixed;left:16px;bottom:64px;--w-lit:var(--sc-accent,#A855F7);--w-edge:#ffffff;--w-dim:rgba(243,243,243,.38);width:min(410px,calc(100vw - 32px));height:min(580px,calc(100vh - 80px));max-height:calc(100vh - 80px);z-index:2147483645;background:#2c2c2c;border:1px solid rgba(255,255,255,.08);border-radius:8px;color:var(--sc-text,#F3F3F3);font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;display:none;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,.45);overflow:hidden}
+  #scl-panel{position:fixed;left:16px;bottom:64px;--w-lit:var(--sc-accent,#A855F7);--w-edge:#ffffff;--w-dim:rgba(243,243,243,.38);width:min(410px,calc(100vw - 32px));height:min(580px,calc(100vh - 80px));max-height:calc(100vh - 80px);z-index:2147483639;pointer-events:auto;background:#2c2c2c;border:1px solid rgba(255,255,255,.08);border-radius:8px;color:var(--sc-text,#F3F3F3);font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;display:none;flex-direction:column;box-shadow:0 8px 32px rgba(0,0,0,.45);overflow:hidden}
   #scl-panel.on{display:flex}
   #scl-head{display:flex;align-items:center;gap:6px;padding:10px 12px;font-size:12px;color:var(--sc-muted,#A0A0A0);border-bottom:1px solid rgba(255,255,255,.08);background:#202020}
   #scl-brand{font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--sc-accent,#A855F7);flex-shrink:0}
@@ -288,9 +289,12 @@
   /* Full-Screen Fluent Lyrics Page */
   #scl-page{--lp-accent:var(--sc-accent,#A855F7);--lp-glow:rgba(var(--sc-accent-rgb,168,85,247),.28);--lp-tint:rgba(var(--sc-accent-rgb,168,85,247),.16);--w-lit:#ffffff;--w-edge:var(--lp-accent);--w-dim:rgba(255,255,255,.38);position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483640;display:none;flex-direction:column;color:var(--sc-text,#f3f3f3);font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;background:#202020;overflow:hidden}
   #scl-page.on{display:flex}
-  #scl-page-bg{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(40px) brightness(.28);transform:scale(1.08);transition:background-image .7s ease;pointer-events:none;z-index:0}
+  #scl-page-bg{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(40px) brightness(.28);transform:scale(1.08);transition:background-image .7s ease,opacity .35s ease;pointer-events:none;z-index:0}
   #scl-page-tint{position:absolute;inset:0;background:rgba(32,32,32,.86);transition:background .4s ease;pointer-events:none;z-index:1}
-  #scl-page-top,#scl-page-stage{position:relative;z-index:2}
+  #scl-math-bg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none!important;z-index:1!important;display:none;opacity:0;transition:opacity .35s ease}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg.on #scl-math-bg{display:block;opacity:1}
+  #scl-page-top{position:relative;z-index:4;pointer-events:auto}
+  #scl-page-stage,#scl-left-col,#scl-lyrics-col,#scl-page-body{position:relative;z-index:3;pointer-events:auto}
 
   #scl-page-top{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;padding:12px 24px 10px}
   #scl-top-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -548,6 +552,58 @@
   html[data-sc-theme="retro"] #scl-page #scl-page-tint{background:rgba(26,20,30,.88)}
   html[data-sc-theme="snoop"] #scl-page #scl-page-tint{background:rgba(16,24,20,.88)}
   html[data-sc-theme="yandex"] #scl-page #scl-page-tint{background:rgba(24,24,26,.88)}
+  #scl-sync-bg-btn{gap:6px}
+  #scl-sync-bg-btn .scl-sync-dot{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.32);flex-shrink:0;transition:background .18s ease,box-shadow .18s ease}
+  #scl-sync-bg-btn.on{background:rgba(var(--sc-accent-rgb,168,85,247),.18);border-color:rgba(var(--sc-accent-rgb,168,85,247),.48);color:#f3f3f3}
+  #scl-sync-bg-btn.on:hover{background:rgba(var(--sc-accent-rgb,168,85,247),.26);border-color:rgba(var(--sc-accent-rgb,168,85,247),.62)}
+  #scl-sync-bg-btn.on .scl-sync-dot{background:var(--lp-accent);box-shadow:0 0 8px var(--lp-accent)}
+  html[data-sc-dark="0"] #scl-page #scl-sync-bg-btn .scl-sync-dot{background:rgba(26,26,29,.28)}
+  html[data-sc-dark="0"] #scl-page #scl-sync-bg-btn.on{background:rgba(var(--sc-accent-rgb,168,85,247),.16);border-color:rgba(var(--sc-accent-rgb,168,85,247),.48);color:#1a1a1d}
+  html[data-sc-theme="custom"] #scl-page{background:transparent!important}
+  html[data-sc-theme="custom"] #scl-page #scl-page-bg{opacity:0!important}
+  html[data-sc-theme="custom"] #scl-page #scl-page-tint{background:rgba(14,14,18,.32)}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg,
+  html[data-sc-theme="custom"].aw-lyrics-sync-bg #scl-page.sync-bg{background:#121216!important}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-bg,
+  html[data-sc-theme="custom"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-bg{opacity:.82!important;filter:blur(26px) saturate(1.35) brightness(.86)!important;transform:scale(1.12)!important;transition:opacity .5s ease,background-image .5s ease}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-tint,
+  html[data-sc-theme="custom"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-tint{background:linear-gradient(180deg,rgba(14,14,18,.34) 0%,rgba(14,14,18,.52) 100%)!important}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-top{background:rgba(20,20,24,.52);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.08)}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-stage{background:transparent}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg .scl-glass-card,
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-island,
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-style-menu,
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-card-vibe.vibe-mode-focus,
+  html.aw-lyrics-sync-bg #scl-page.sync-bg .scl-popup,
+  html.aw-lyrics-sync-bg #scl-panel{background:rgba(20,20,24,.52)!important;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-color:rgba(255,255,255,.12)}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-art-wrap,
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-art-fallback{background:rgba(20,20,24,.36)}
+  html.aw-lyrics-sync-bg #scl-panel #scl-head,
+  html.aw-lyrics-sync-bg #scl-panel #scl-cfg{background:rgba(20,20,24,.48)}
+  html.aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-body .scl-l{text-shadow:0 2px 14px rgba(0,0,0,.48)}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg{background:#f5f5f8!important}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-bg{opacity:.62!important;filter:blur(26px) saturate(1.28) brightness(1.06)!important;transform:scale(1.12)!important}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-tint{background:rgba(245,245,248,.48)!important}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-top{background:rgba(255,255,255,.58);border-bottom-color:rgba(0,0,0,.08)}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg .scl-glass-card,
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-island,
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-style-menu,
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-card-vibe.vibe-mode-focus,
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg .scl-popup,
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-panel{background:rgba(255,255,255,.58)!important;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-color:rgba(0,0,0,.1)}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-isl-title{color:#1a1a1d}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-art-wrap,
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-art-fallback{background:rgba(255,255,255,.34)}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-panel #scl-head,
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-panel #scl-cfg{background:rgba(255,255,255,.52)}
+  html[data-sc-dark="0"].aw-lyrics-sync-bg #scl-page.sync-bg #scl-page-body .scl-l{text-shadow:0 1px 10px rgba(255,255,255,.55)}
+  html:not([data-sc-theme="custom"]):not(.aw-lyrics-sync-bg) #scl-page{background:var(--sc-bg,#202020)!important}
+  html[data-sc-theme="custom"]:not(.aw-lyrics-sync-bg) #scl-page{background:transparent!important}
+  html:not(.aw-lyrics-sync-bg) #scl-page #scl-page-bg{opacity:0!important}
+  html:not(.aw-lyrics-sync-bg) #scl-page #scl-page-tint{background:rgba(14,14,18,.32)}
+  html[data-sc-dark="0"]:not(.aw-lyrics-sync-bg) #scl-page #scl-page-tint{background:rgba(243,243,243,.62)}
+  html[data-sc-theme="custom"] #scl-panel{background:rgba(24,24,30,.72);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+  html[data-sc-theme="custom"] #scl-head{background:rgba(20,20,26,.65)}
 
   @media (max-width:860px){
     #scl-page-top{padding:12px 16px;grid-template-columns:auto 1fr auto}
@@ -615,6 +671,7 @@
   page.innerHTML = `
     <div id="scl-page-bg"></div>
     <div id="scl-page-tint"></div>
+    <canvas id="scl-math-bg"></canvas>
     <div id="scl-popups"></div>
     <div id="scl-page-top">
       <div id="scl-top-left">
@@ -631,6 +688,7 @@
       </div>
       <div id="scl-top-right">
         <span id="scl-page-src" class="scl-src"></span>
+        <button id="scl-sync-bg-btn" class="scl-pbtn sec" type="button" aria-pressed="false" title="Синхронизация фона с обложкой трека">${bgSyncSvg}<span>Фон: Трек</span><span class="scl-sync-dot"></span></button>
         <button id="scl-style-btn" class="scl-pbtn sec" type="button" title="Сменить стиль оформления">${paletteSvg}<span>Стиль</span></button>
         <div id="scl-style-menu">
           <button class="scl-style-opt" type="button" data-theme="aurawave"><span class="scl-style-swatch" style="background:#a855f7"></span>AuraWave Midnight</button>
@@ -780,7 +838,7 @@
   }
 
   function mount() {
-    if (!document.body) return setTimeout(mount, 100);
+    if (!document.body || !document.head || !document.documentElement) return setTimeout(mount, 100);
     if (!document.getElementById('scl-font-link')) {
       const fl = document.createElement('link');
       fl.id = 'scl-font-link';
@@ -822,7 +880,7 @@
 
   function upscaleArt(url) {
     if (!url) return '';
-    return url.replace(/-t\d+x\d+(?=\.[a-z0-9]+($|\?))/i, '-t500x500').replace(/-large(?=\.[a-z0-9]+($|\?))/i, '-t500x500');
+    return url.replace(/-(?:t\d+x\d+|large|badge|small|tiny)(?=\.[a-z0-9]+(?:$|\?))/i, '-t500x500');
   }
 
   function pulseIsland() {
@@ -1198,8 +1256,8 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const cs = getComputedStyle(document.documentElement);
-    const acc = (cs.getPropertyValue('--sc-accent') || '#60cdff').trim() || '#60cdff';
+    const cs = document.documentElement ? getComputedStyle(document.documentElement) : null;
+    const acc = ((cs && cs.getPropertyValue('--sc-accent')) || '#60cdff').trim() || '#60cdff';
 
     const bars = SPEC_BARS;
     const live = (playing && window.__awGetSpectrum) ? window.__awGetSpectrum(bars) : null;
@@ -1291,6 +1349,402 @@
     }
   }
 
+  // ---- Full-Bleed Audio-Reactive Mathematical Simulation (#scl-math-bg) ----
+  let mathRafId = 0;
+  let mathLastTs = 0;
+  let mathPhase = 0;
+  let mathWavePhase = 0;
+  let mathBass = 0;
+  let mathMid = 0;
+  let mathHigh = 0;
+  let mathKick = 0;
+  let mathAudioPresence = 0;
+  let mathRatioPos = 0;
+  let mathCachedKey = '';
+  let mathCachedAt = 0;
+  let mathPal = { p: [168, 85, 247], s: [56, 189, 248], light: false };
+
+  const MATH_RATIOS = [
+    [3, 2],
+    [4, 3],
+    [5, 4],
+    [3, 4],
+    [5, 3],
+    [2, 3]
+  ];
+
+  function parseMathRgb(color) {
+    const c = String(color || '#a855f7').trim();
+    if (c[0] === '#') {
+      let hex = c.slice(1);
+      if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+      if (hex.length === 6) {
+        const n = parseInt(hex, 16);
+        if (Number.isFinite(n)) return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+      }
+    }
+    const m = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+    return [168, 85, 247];
+  }
+
+  function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, s = 0;
+    const l = (max + min) * 0.5;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+      else if (max === g) h = ((b - r) / d + 2) / 6;
+      else h = ((r - g) / d + 4) / 6;
+    }
+    return [h, s, l];
+  }
+
+  function hslToRgb(h, s, l) {
+    h = ((h % 1) + 1) % 1;
+    if (s <= 0) {
+      const v = Math.round(l * 255);
+      return [v, v, v];
+    }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const hue2 = (t) => {
+      let x = t;
+      if (x < 0) x += 1;
+      if (x > 1) x -= 1;
+      if (x < 1 / 6) return p + (q - p) * 6 * x;
+      if (x < 1 / 2) return q;
+      if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+      return p;
+    };
+    return [
+      Math.round(hue2(h + 1 / 3) * 255),
+      Math.round(hue2(h) * 255),
+      Math.round(hue2(h - 1 / 3) * 255)
+    ];
+  }
+
+  function rgbaStr(rgb, a) {
+    return 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',' + Math.max(0, Math.min(1, a)).toFixed(3) + ')';
+  }
+
+  function mixRgb(a, b, t) {
+    const k = Math.max(0, Math.min(1, t));
+    return [
+      Math.round(a[0] + (b[0] - a[0]) * k),
+      Math.round(a[1] + (b[1] - a[1]) * k),
+      Math.round(a[2] + (b[2] - a[2]) * k)
+    ];
+  }
+
+  function getMathPalette(nowTs) {
+    const root = document.documentElement;
+    if (!root) return mathPal;
+    const key = (root.dataset.scTheme || '') + '|' + (root.dataset.scDark || '');
+    if (key !== mathCachedKey || (nowTs - mathCachedAt) > 450) {
+      mathCachedKey = key;
+      mathCachedAt = nowTs;
+      const isLight = root.dataset.scDark === '0';
+      const cs = getComputedStyle(root);
+      const rawAcc = (cs.getPropertyValue('--sc-accent') || '#a855f7').trim() || '#a855f7';
+      const base = parseMathRgb(rawAcc);
+      const hsl = rgbToHsl(base[0], base[1], base[2]);
+      const pSat = Math.max(0.45, Math.min(0.88, hsl[1]));
+      const pLit = isLight ? Math.max(0.28, Math.min(0.42, hsl[2])) : Math.max(0.56, Math.min(0.72, hsl[2]));
+      const sHue = (hsl[0] + 0.165) % 1;
+      const sSat = Math.max(0.40, Math.min(0.78, hsl[1] * 0.92));
+      const sLit = isLight ? Math.max(0.30, Math.min(0.44, hsl[2])) : Math.max(0.58, Math.min(0.74, hsl[2] + 0.04));
+      mathPal = {
+        p: hslToRgb(hsl[0], pSat, pLit),
+        s: hslToRgb(sHue, sSat, sLit),
+        light: isLight
+      };
+    }
+    return mathPal;
+  }
+
+  function sampleMathBands(snap) {
+    if (!snap || !snap.bins || !snap.binCount) return null;
+    const bins = snap.bins;
+    const count = snap.binCount;
+    const hzPerBin = (snap.sampleRate || 48000) / (snap.fftSize || (count * 2));
+    if (!(hzPerBin > 0)) return null;
+
+    const bandEnergy = (loHz, hiHz, peakMix) => {
+      const i0 = Math.max(0, Math.min(count - 1, Math.floor(loHz / hzPerBin)));
+      const i1 = Math.max(i0, Math.min(count - 1, Math.ceil(hiHz / hzPerBin)));
+      let sum = 0;
+      let peak = 0;
+      for (let i = i0; i <= i1; i++) {
+        const v = bins[i];
+        sum += v;
+        if (v > peak) peak = v;
+      }
+      const avg = sum / (i1 - i0 + 1);
+      return Math.min(1, (avg * (1 - peakMix) + peak * peakMix) / 255);
+    };
+
+    const bass = bandEnergy(0, 160, 0.45);
+    const mid = bandEnergy(160, 2000, 0.35);
+    const high = Math.min(1, bandEnergy(2000, 12000, 0.40) * 1.35);
+    const total = bass + mid + high;
+    if (!snap.playing && total < 0.03) return null;
+    if (total < 0.012) return null;
+    return { bass, mid, high };
+  }
+
+  function isMathBgActive() {
+    const root = document.documentElement;
+    return !!(pageOpen && !document.hidden && page.classList.contains('sync-bg') && root && root.classList.contains('aw-lyrics-sync-bg'));
+  }
+
+  function clearMathBg() {
+    const canvas = qp('#scl-math-bg');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function stopMathBgLoop(clear) {
+    if (mathRafId) {
+      cancelAnimationFrame(mathRafId);
+      mathRafId = 0;
+    }
+    mathLastTs = 0;
+    if (clear) clearMathBg();
+  }
+
+  function drawMathBgFrame(ts) {
+    mathRafId = 0;
+    if (!isMathBgActive()) {
+      clearMathBg();
+      return;
+    }
+    const canvas = qp('#scl-math-bg');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dt = mathLastTs ? Math.min(0.05, Math.max(0.001, (ts - mathLastTs) * 0.001)) : 0.016;
+    mathLastTs = ts;
+
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(320, Math.round(rect.width || window.innerWidth || 1280));
+    const h = Math.max(240, Math.round(rect.height || window.innerHeight || 720));
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // 1. Live FFT band extraction via existing audio_fx.js analyser (or gentle idle breath)
+    const snap = (playing && window.__awGetFftSnapshot) ? window.__awGetFftSnapshot() : null;
+    const bands = sampleMathBands(snap);
+    const live = !!bands;
+    const presenceTarget = live ? 1 : 0;
+    mathAudioPresence += (presenceTarget - mathAudioPresence) * (1 - Math.exp(-dt * (live ? 6 : 2.2)));
+
+    const tSec = ts * 0.001;
+    const idleBass = 0.16 + 0.07 * Math.sin(tSec * 0.9) + 0.03 * Math.sin(tSec * 1.9);
+    const idleMid = 0.13 + 0.05 * Math.sin(tSec * 0.65 + 1.1);
+    const idleHigh = 0.09 + 0.04 * Math.sin(tSec * 1.25 + 2.3);
+
+    const tgtBass = live ? Math.pow(bands.bass, 0.92) : idleBass;
+    const tgtMid = live ? Math.pow(bands.mid, 0.95) : idleMid;
+    const tgtHigh = live ? Math.pow(bands.high, 0.88) : idleHigh;
+
+    const kickDelta = live ? Math.max(0, tgtBass - mathBass) : 0;
+    mathKick = Math.max(mathKick * Math.exp(-dt * 7.2), Math.min(1, kickDelta * 2.8));
+
+    mathBass += (tgtBass - mathBass) * (1 - Math.exp(-dt * (tgtBass > mathBass ? 22 : 5.5)));
+    mathMid += (tgtMid - mathMid) * (1 - Math.exp(-dt * (tgtMid > mathMid ? 14 : 4.2)));
+    mathHigh += (tgtHigh - mathHigh) * (1 - Math.exp(-dt * (tgtHigh > mathHigh ? 16 : 5.0)));
+
+    mathWavePhase += dt * (0.48 + mathMid * 2.15 + mathBass * 0.35);
+    mathPhase += dt * (0.34 + mathMid * 1.05 + mathKick * 0.28);
+    mathRatioPos += dt * (0.075 + mathMid * 0.34);
+
+    const pal = getMathPalette(ts);
+    const isLight = pal.light;
+
+    // 2. Layer 1: 2D Harmonic Standing-Wave Field (8 layered parametric sine-interference curves)
+    const waveCount = 8;
+    const segStep = Math.max(10, Math.round(w / 96));
+    const baseFieldAmp = Math.min(h * 0.13, 98);
+    const ampScale = 0.42 + mathBass * 1.18 + mathKick * 0.72;
+    const rippleGain = 0.05 + mathHigh * 0.30;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let k = 0; k < waveCount; k++) {
+      const frac = k / (waveCount - 1);
+      const centerDist = Math.abs(frac - 0.5) * 2; // 0 center, 1 outer
+      const y0 = h * (0.24 + frac * 0.54);
+      const col = mixRgb(pal.p, pal.s, frac);
+      const alpha = (isLight ? 0.26 : 0.34) * (1 - centerDist * 0.46) * (0.72 + mathBass * 0.28 + mathHigh * 0.16);
+      const lw = (1.65 - centerDist * 0.65) + mathBass * 0.45;
+      const amp = baseFieldAmp * ampScale * (0.68 + (1 - centerDist) * 0.46);
+      const f1 = 2 + (k % 3);
+      const f2 = 3.5 + (k * 0.65);
+      const f3 = 9 + k * 1.8;
+      const p1 = mathWavePhase * (0.85 + k * 0.08) + k * 0.62;
+      const p2 = mathWavePhase * (0.55 + (waveCount - k) * 0.07) - k * 0.45;
+      const p3 = mathWavePhase * 2.4 + k * 1.1;
+
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += segStep) {
+        const nx = x / w;
+        const env = 0.22 + 0.78 * Math.sin(nx * Math.PI);
+        const y = y0 + env * amp * (
+          Math.sin(nx * f1 * Math.PI + p1) * 0.56 +
+          Math.sin(nx * f2 * Math.PI - p2) * 0.29 +
+          Math.sin(nx * f3 * Math.PI + p3) * rippleGain
+        );
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = rgbaStr(col, alpha);
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 3. Layer 2: Lissajous / Chladni Phase-Space Attractor (centered behind lyrics stage)
+    const wide = w > 860;
+    const cx = wide ? Math.min(w * 0.66, w * 0.5 + 210) : w * 0.5;
+    const cy = h * 0.51;
+    const baseR = Math.min(wide ? (w * 0.25) : (w * 0.38), h * 0.33);
+    const pulse = 0.86 + mathBass * 0.24 + mathKick * 0.16;
+    const rx = baseR * pulse * 1.08;
+    const ry = baseR * pulse * 0.90;
+
+    // Smoothly morph between closed integer harmonic ratios (a, b) with zero open-end seam
+    const rLen = MATH_RATIOS.length;
+    const rIdx = Math.floor(mathRatioPos) % rLen;
+    const rNext = (rIdx + 1) % rLen;
+    const rFrac = mathRatioPos - Math.floor(mathRatioPos);
+    const rEase = rFrac * rFrac * (3 - 2 * rFrac);
+    const a0 = MATH_RATIOS[rIdx][0], b0 = MATH_RATIOS[rIdx][1];
+    const a1 = MATH_RATIOS[rNext][0], b1 = MATH_RATIOS[rNext][1];
+    const chladniAmp = 0.04 + mathHigh * 0.14;
+    const chladniM = 4 + Math.round(mathMid * 2);
+    const chladniN = 3;
+
+    const evalAttractor = (u, delta) => {
+      const cMod = 1 + chladniAmp * Math.cos(chladniM * u + mathWavePhase * 0.3) * Math.sin(chladniN * u);
+      const sx0 = Math.sin(a0 * u + delta);
+      const sy0 = Math.sin(b0 * u);
+      const sx1 = Math.sin(a1 * u + delta);
+      const sy1 = Math.sin(b1 * u);
+      return [
+        cx + rx * (sx0 + (sx1 - sx0) * rEase) * cMod,
+        cy + ry * (sy0 + (sy1 - sy0) * rEase) * cMod
+      ];
+    };
+
+    ctx.save();
+    ctx.globalCompositeOperation = isLight ? 'source-over' : 'lighter';
+
+    // Subtle concentric phase-space calibration rings
+    const ringAlpha = isLight ? 0.10 : 0.09;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = rgbaStr(pal.s, ringAlpha);
+    ctx.beginPath();
+    ctx.arc(cx, cy, baseR * (0.94 + mathBass * 0.08), 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = rgbaStr(pal.p, ringAlpha * 0.72);
+    ctx.beginPath();
+    ctx.arc(cx, cy, baseR * (0.58 + mathKick * 0.06), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Soft radial harmonic glow behind attractor core
+    const coreGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, baseR * (1.15 + mathBass * 0.25));
+    coreGrad.addColorStop(0, rgbaStr(pal.p, (isLight ? 0.11 : 0.14) * (0.65 + mathBass * 0.6)));
+    coreGrad.addColorStop(0.55, rgbaStr(pal.s, (isLight ? 0.04 : 0.06) * (0.65 + mathMid * 0.5)));
+    coreGrad.addColorStop(1, rgbaStr(pal.p, 0));
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, baseR * (1.15 + mathBass * 0.25), 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3 phase-offset Lissajous-Chladni ribbons
+    const steps = 260;
+    const maxU = Math.PI * 2;
+    const ribbons = [
+      { d: 0.44, a: isLight ? 0.08 : 0.10, w: 0.9, mix: 1.0 },
+      { d: 0.22, a: isLight ? 0.14 : 0.17, w: 1.25, mix: 0.55 },
+      { d: 0.0,  a: isLight ? 0.26 : 0.34, w: 1.7 + mathBass * 0.65, mix: 0.15 }
+    ];
+
+    for (let r = 0; r < ribbons.length; r++) {
+      const rb = ribbons[r];
+      const delta = mathPhase + rb.d;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const u = (i / steps) * maxU;
+        const pt = evalAttractor(u, delta);
+        if (i === 0) ctx.moveTo(pt[0], pt[1]);
+        else ctx.lineTo(pt[0], pt[1]);
+      }
+      ctx.closePath();
+      ctx.strokeStyle = rgbaStr(mixRgb(pal.p, pal.s, rb.mix), rb.a * (0.82 + mathAudioPresence * 0.18 + mathHigh * 0.12));
+      ctx.lineWidth = rb.w;
+      ctx.stroke();
+    }
+
+    // Harmonic glow nodes along the primary curve (shimmer with highs)
+    const nodeCount = 14;
+    const nodeAlpha = (isLight ? 0.24 : 0.34) + mathHigh * 0.42;
+    for (let n = 0; n < nodeCount; n++) {
+      const u = (n / nodeCount) * maxU + mathPhase * 0.25;
+      const pt = evalAttractor(u, mathPhase);
+      const nx = pt[0], ny = pt[1];
+      const rad = 1.8 + mathHigh * 3.2 + (n % 2 === 0 ? mathKick * 1.4 : 0);
+      const nCol = n % 2 === 0 ? pal.p : pal.s;
+
+      const ng = ctx.createRadialGradient(nx, ny, 0, nx, ny, rad * 3.6);
+      ng.addColorStop(0, rgbaStr(nCol, Math.min(0.85, nodeAlpha)));
+      ng.addColorStop(0.45, rgbaStr(nCol, nodeAlpha * 0.30));
+      ng.addColorStop(1, rgbaStr(nCol, 0));
+      ctx.fillStyle = ng;
+      ctx.beginPath();
+      ctx.arc(nx, ny, rad * 3.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = rgbaStr(isLight ? nCol : [255, 255, 255], Math.min(0.92, nodeAlpha * 0.85));
+      ctx.beginPath();
+      ctx.arc(nx, ny, Math.max(1.1, rad * 0.42), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    mathRafId = requestAnimationFrame(drawMathBgFrame);
+  }
+
+  function syncMathBgLoop() {
+    if (isMathBgActive()) {
+      if (!mathRafId) {
+        mathLastTs = 0;
+        mathRafId = requestAnimationFrame(drawMathBgFrame);
+      }
+    } else {
+      stopMathBgLoop(true);
+    }
+  }
+
+  document.addEventListener('visibilitychange', syncMathBgLoop);
+
   function openPage() {
     pageOpen = true;
     open = false;
@@ -1300,6 +1754,7 @@
     lastPopLineIdx = -1;
     lastVibeSection = -1;
     renderSyncOffset();
+    applyLyricsSyncBg();
     notifyLyricsState();
     updatePageHero();
     updateTelemetryChips();
@@ -1307,6 +1762,7 @@
     update(syncClockNow(), true);
     ensureRaf();
     drawSpectrum();
+    syncMathBgLoop();
     if (curTrackMeta.title) {
       const es = window.__scEngineState;
       const isWave = es && es.active && es.mode === 'wave';
@@ -1328,6 +1784,7 @@
   function closePage() {
     pageOpen = false;
     page.classList.remove('on');
+    stopMathBgLoop(true);
     notifyLyricsState();
   }
 
@@ -1375,6 +1832,64 @@
     e.preventDefault();
     openRegionSettings();
   });
+  const LYRICS_SYNC_BG_KEY = 'aw_lyrics_sync_bg_v1';
+  function readLyricsSyncBgPref() {
+    try {
+      const v = localStorage.getItem(LYRICS_SYNC_BG_KEY);
+      if (v === '1') return true;
+      if (v === '0') return false;
+    } catch (_e) {}
+    return null;
+  }
+  function getEffectiveLyricsSyncBg() {
+    const pref = readLyricsSyncBgPref();
+    if (pref !== null) return pref;
+    const root = document.documentElement;
+    return ((root && root.dataset && root.dataset.scTheme) || '') !== 'custom';
+  }
+  function applyLyricsSyncBg() {
+    const on = getEffectiveLyricsSyncBg();
+    const root = document.documentElement;
+    if (root && root.classList) root.classList.toggle('aw-lyrics-sync-bg', on);
+    page.classList.toggle('sync-bg', on);
+    const btn = qp('#scl-sync-bg-btn');
+    if (btn) {
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.title = on ? 'Фон: Трек — ВКЛ (обложка текущего трека)' : 'Фон: Трек — ВЫКЛ (фон активной темы)';
+    }
+    syncMathBgLoop();
+  }
+  let themeSyncObserverAttached = false;
+  function initLyricsSyncBg() {
+    applyLyricsSyncBg();
+    if (!document.documentElement) return setTimeout(initLyricsSyncBg, 100);
+    if (!themeSyncObserverAttached) {
+      themeSyncObserverAttached = true;
+      try {
+        new MutationObserver(applyLyricsSyncBg).observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-sc-theme']
+        });
+      } catch (_e) {
+        themeSyncObserverAttached = false;
+      }
+    }
+  }
+  initLyricsSyncBg();
+  qp('#scl-sync-bg-btn').onclick = () => {
+    const next = !getEffectiveLyricsSyncBg();
+    try { localStorage.setItem(LYRICS_SYNC_BG_KEY, next ? '1' : '0'); } catch (_e) {}
+    applyLyricsSyncBg();
+    updatePageHero();
+    pushPopup({
+      tag: 'VIBE',
+      title: next ? 'Фон: Трек — ВКЛ' : 'Фон: Трек — ВЫКЛ',
+      sub: next ? 'Обложка трека синхронизируется с фоном текста' : 'Показывается фон активной темы',
+      iconKey: 'spark',
+      duration: 2000
+    });
+  };
   qp('#scl-style-btn').onclick = e => {
     e.stopPropagation();
     qp('#scl-style-menu').classList.toggle('on');
@@ -1832,6 +2347,7 @@
     qp('#scl-card-sub').textContent = ((curTrackMeta.artist || 'SOUNDCLOUD') + (curTrackMeta.title ? ' · ' + curTrackMeta.title : '')).toUpperCase();
 
     const artUrl = curTrackMeta.artHd || upscaleArt(curTrackMeta.art) || curTrackMeta.art || '';
+    const bgArtUrl = upscaleArt(artUrl) || artUrl;
     const artEl = qp('#scl-page-art');
     const islArt = qp('#scl-isl-art');
     const bgEl = qp('#scl-page-bg');
@@ -1848,7 +2364,7 @@
       artEl.classList.add('on');
       if (islArt.src !== (curTrackMeta.art || artUrl)) islArt.src = curTrackMeta.art || artUrl;
       islArt.classList.add('on');
-      bgEl.style.backgroundImage = 'url("' + artUrl + '")';
+      bgEl.style.backgroundImage = 'url("' + bgArtUrl + '")';
       if (fb) fb.style.display = 'none';
     } else {
       artEl.removeAttribute('src');
