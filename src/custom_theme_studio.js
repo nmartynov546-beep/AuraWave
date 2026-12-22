@@ -129,7 +129,7 @@
   }
 
   function defaultRegion(enabled) {
-    return { enabled: !!enabled, color: '#14141a', opacity: 0.72, blur: 6, dim: 35, photos: [] };
+    return { enabled: !!enabled, color: '#14141a', opacity: 0.72, blur: 6, dim: 15, photos: [] };
   }
   function defaultPage() {
     return {
@@ -146,7 +146,7 @@
   }
   function defaultConfig() {
     return {
-      general: { accent: '#a855f7', cardOpacity: 0.72, blur: 6, dim: 35, tint: '#14141a' },
+      general: { accent: '#a855f7', autoPhotoAccent: true, cardOpacity: 0.72, blur: 6, dim: 15, tint: '#14141a' },
       pages: { '*': defaultPage() },
       layout: defaultLayout(),
     };
@@ -161,6 +161,7 @@
         if (d && typeof d === 'object') {
           if (d.general && typeof d.general === 'object') {
             base.general = Object.assign(base.general, d.general);
+            if (typeof base.general.autoPhotoAccent !== 'boolean') base.general.autoPhotoAccent = true;
           }
           if (d.pages && typeof d.pages === 'object') {
             base.pages = {};
@@ -205,6 +206,198 @@
   function lumFromHex(hex) {
     const parts = hexToRgb(hex).split(',').map(Number);
     return (parts[0] * 299 + parts[1] * 587 + parts[2] * 114) / 1000;
+  }
+  function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, s = 0;
+    const l = (max + min) / 2;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      switch (max) {
+        case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+        case g: h = (b - r) / d + 2; break;
+        case b: h = (r - g) / d + 4; break;
+      }
+      h /= 6;
+    }
+    return [h, s, l];
+  }
+  function hslToHex(h, s, l) {
+    const hue2rgb = (p, q, t) => {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    };
+    let r, g, b;
+    if (s === 0) {
+      r = g = b = l;
+    } else {
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      r = hue2rgb(p, q, h + 1 / 3);
+      g = hue2rgb(p, q, h);
+      b = hue2rgb(p, q, h - 1 / 3);
+    }
+    const toHex = x => Math.round(clamp(x * 255, 0, 255)).toString(16).padStart(2, '0');
+    return '#' + toHex(r) + toHex(g) + toHex(b);
+  }
+  const photoAccentCache = new Map();
+  let accentExtractSeq = 0;
+  let currentAppliedAccent = '';
+
+  function extractPhotoAccent(photoId, dataUrl) {
+    if (!photoId || !dataUrl) return Promise.resolve(null);
+    if (photoAccentCache.has(photoId)) return Promise.resolve(photoAccentCache.get(photoId));
+    return new Promise(resolve => {
+      try {
+        const img = new Image();
+        if (/^https?:/i.test(dataUrl)) img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          try {
+            const c = document.createElement('canvas');
+            c.width = 24;
+            c.height = 24;
+            const ctx = c.getContext('2d', { willReadFrequently: true });
+            if (!ctx) { resolve(null); return; }
+            ctx.drawImage(img, 0, 0, 24, 24);
+            const data = ctx.getImageData(0, 0, 24, 24).data;
+            const bins = new Float64Array(36);
+            const binR = new Float64Array(36);
+            const binG = new Float64Array(36);
+            const binB = new Float64Array(36);
+            let wSum = 0;
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i + 3] < 180) continue;
+              const r = data[i], g = data[i + 1], b = data[i + 2];
+              const [h, s, l] = rgbToHsl(r, g, b);
+              if (l < 0.06 || l > 0.94 || s < 0.10) continue;
+              const lWeight = Math.max(0.25, 1 - Math.abs(l - 0.50) * 1.15);
+              const score = Math.pow(s, 1.15) * lWeight;
+              if (score <= 0.02) continue;
+              const idx = Math.min(35, Math.floor(h * 36));
+              bins[idx] += score;
+              binR[idx] += r * score;
+              binG[idx] += g * score;
+              binB[idx] += b * score;
+              wSum += score;
+            }
+            if (wSum < 0.10) {
+              let fr = 0, fg = 0, fb = 0, fw = 0;
+              for (let i = 0; i < data.length; i += 4) {
+                if (data[i + 3] < 180) continue;
+                const r = data[i], g = data[i + 1], b = data[i + 2];
+                const [, s, l] = rgbToHsl(r, g, b);
+                if (l < 0.04 || l > 0.96 || s < 0.04) continue;
+                const w = s + 0.05;
+                fr += r * w; fg += g * w; fb += b * w; fw += w;
+              }
+              if (fw <= 0) {
+                photoAccentCache.set(photoId, null);
+                resolve(null);
+                return;
+              }
+              const [fh, fs, fl] = rgbToHsl(fr / fw, fg / fw, fb / fw);
+              const fHex = hslToHex(fh, clamp(fs * 1.35 + 0.20, 0.45, 0.85), clamp(fl, 0.50, 0.66));
+              photoAccentCache.set(photoId, fHex);
+              resolve(fHex);
+              return;
+            }
+            let winIdx = -1, winScore = 0;
+            for (let i = 0; i < 36; i++) {
+              const smooth = bins[i] + 0.5 * bins[(i + 35) % 36] + 0.5 * bins[(i + 1) % 36];
+              if (smooth > winScore) { winScore = smooth; winIdx = i; }
+            }
+            if (winIdx < 0 || bins[winIdx] <= 0) {
+              photoAccentCache.set(photoId, null);
+              resolve(null);
+              return;
+            }
+            let sr = 0, sg = 0, sb = 0, sw = 0;
+            for (const off of [-1, 0, 1]) {
+              const j = (winIdx + off + 36) % 36;
+              const wt = off === 0 ? 1 : 0.5;
+              sr += binR[j] * wt; sg += binG[j] * wt; sb += binB[j] * wt; sw += bins[j] * wt;
+            }
+            const [h, s, l] = rgbToHsl(sr / sw, sg / sw, sb / sw);
+            const normS = clamp(s < 0.50 ? s * 1.35 + 0.20 : s, 0.55, 0.92);
+            const normL = clamp(l, 0.50, 0.66);
+            const hex = hslToHex(h, normS, normL);
+            photoAccentCache.set(photoId, hex);
+            resolve(hex);
+          } catch (_) {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = dataUrl;
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+  function pickActiveAccentPhoto(page) {
+    if (!page || !page.regions) return null;
+    const order = ['main', 'global', 'sidebar', 'header', 'player', 'lyrics'];
+    for (const key of order) {
+      const reg = page.regions[key];
+      if (!reg) continue;
+      if (key !== 'global' && !reg.enabled) continue;
+      if (Array.isArray(reg.photos) && reg.photos.length > 0) {
+        const ph = reg.photos[slideIdx[key] % reg.photos.length];
+        if (ph && ph.id) return ph;
+      }
+    }
+    return null;
+  }
+  function syncAccentUi(hex) {
+    if (!studioEl || !hex) return;
+    const inEl = studioEl.querySelector('#awcs-accent');
+    if (inEl && document.activeElement !== inEl && inEl.value.toLowerCase() !== hex.toLowerCase()) {
+      inEl.value = hex;
+    }
+    const lblEl = studioEl.querySelector('#awcs-accent-v');
+    if (lblEl) lblEl.textContent = hex;
+  }
+  function clearAccentOverrides() {
+    window.__awPhotoAccentActive = false;
+    const accSt = document.getElementById('aw-custom-studio-style');
+    if (accSt) accSt.textContent = '';
+    const root = document.documentElement;
+    if (root && root.style.getPropertyPriority('--sc-accent') === 'important') {
+      root.style.removeProperty('--sc-accent');
+      root.style.removeProperty('--sc-accent-rgb');
+      root.style.removeProperty('--sc-accent-text');
+    }
+  }
+  function applyAccentVars(hex, photoActive) {
+    const fallback = /^#[0-9a-f]{6}$/i.test(String(cfg.general.accent || '').trim()) ? String(cfg.general.accent).trim().toLowerCase() : '#a855f7';
+    const clean = /^#[0-9a-f]{6}$/i.test(String(hex || '').trim()) ? String(hex).trim().toLowerCase() : fallback;
+    const accRgb = hexToRgb(clean);
+    const accText = lumFromHex(clean) > 175 ? '#06131a' : '#ffffff';
+    window.__awPhotoAccentActive = !!photoActive;
+    const accSt = ensureStyleEl('aw-custom-studio-style');
+    if (accSt) {
+      accSt.textContent = `html[data-sc-theme='custom']{--sc-accent:${clean}!important;--sc-accent-rgb:${accRgb}!important;--sc-accent-text:${accText}!important;}`;
+    }
+    const root = document.documentElement;
+    if (root) {
+      root.style.setProperty('--sc-accent', clean, 'important');
+      root.style.setProperty('--sc-accent-rgb', accRgb, 'important');
+      root.style.setProperty('--sc-accent-text', accText, 'important');
+    }
+    currentAppliedAccent = clean;
+    if (window.__awCustomEmbedState) {
+      window.__awCustomEmbedState.accent = clean;
+      window.__awCustomEmbedState.key = `${window.__awCustomEmbedState.baseKey}|${clean}`;
+    }
+    if (window.__awFixIfr) window.__awFixIfr();
+    syncAccentUi(clean);
+    return clean;
   }
   function defaultToolbarPrefs() {
     return { height: 38, customBgEnabled: false, customBg: '#202024', size: 'm' };
@@ -352,6 +545,7 @@
       URL.revokeObjectURL(urlCache.get(id));
       urlCache.delete(id);
     }
+    photoAccentCache.delete(id);
     try {
       const db = await openDb();
       await new Promise((res, rej) => {
@@ -436,17 +630,17 @@
   }
 
   function bgSizeCss(zoom) {
-    const z = Math.max(100, Math.min(300, Number(zoom) || 100));
-    return z <= 100 ? 'cover' : z + '%';
+    const z = Math.max(25, Math.min(300, Number(zoom) || 100));
+    return `${z}% auto`;
   }
 
   async function applyGlobalPhoto(photo, blurPx, dimPct, forceImmediate) {
     const layers = ensureLayers();
     if (!layers) return;
-    const dimAlpha = Math.max(0, Math.min(90, Number(dimPct) || 0)) / 100;
-    layers.dim.style.background = `rgba(10,10,14,${dimAlpha.toFixed(2)})`;
 
     if (!photo) {
+      layers.dim.style.opacity = '0';
+      layers.dim.style.background = 'transparent';
       layers.a.style.opacity = '0';
       layers.b.style.opacity = '0';
       lastGlobalPhotoKey = '';
@@ -454,10 +648,15 @@
     }
     const url = await dbGetUrl(photo.id);
     if (!url) {
+      layers.dim.style.opacity = '0';
+      layers.dim.style.background = 'transparent';
       layers.a.style.opacity = '0';
       layers.b.style.opacity = '0';
       return;
     }
+    const dimAlpha = Math.max(0, Math.min(90, Number(dimPct) || 0)) / 100;
+    layers.dim.style.background = `rgba(10,10,14,${dimAlpha.toFixed(2)})`;
+    layers.dim.style.opacity = dimAlpha > 0 ? '1' : '0';
     const blur = Math.max(0, Math.min(24, Number(blurPx) || 0));
     const px = Math.max(0, Math.min(100, Number(photo.posX ?? 50)));
     const py = Math.max(0, Math.min(100, Number(photo.posY ?? 50)));
@@ -496,7 +695,7 @@
     if (!regionCfg || !regionCfg.enabled) return '';
     const rgb = hexToRgb(regionCfg.color || cfg.general.tint);
     const op = Math.max(0, Math.min(1, Number(regionCfg.opacity ?? cfg.general.cardOpacity))).toFixed(2);
-    let bgExtra = '';
+    let bgRule = `background-color:rgba(${rgb},${op})!important;`;
     if (regionCfg.photos && regionCfg.photos.length > 0) {
       const idx = slideIdx[regionKey] % regionCfg.photos.length;
       const ph = regionCfg.photos[idx];
@@ -505,12 +704,16 @@
         const px = Math.max(0, Math.min(100, Number(ph.posX ?? 50)));
         const py = Math.max(0, Math.min(100, Number(ph.posY ?? 50)));
         const sz = bgSizeCss(ph.zoom);
-        const d = (Math.max(0, Math.min(90, Number(regionCfg.dim ?? 35))) / 100).toFixed(2);
-        bgExtra = `background-image:linear-gradient(rgba(10,10,14,${d}),rgba(10,10,14,${d})),url("${url}")!important;background-position:${px}% ${py}!important;background-size:${sz}!important;background-repeat:no-repeat!important;`;
+        const isFullPane = regionKey === 'main' || regionKey === 'sidebar';
+        const attach = isFullPane ? 'background-attachment:fixed!important;' : '';
+        const edgeExtend = regionKey === 'main'
+          ? 'min-height:100vh!important;padding-bottom:64px!important;margin-bottom:0!important;'
+          : (regionKey === 'sidebar' ? 'padding-bottom:64px!important;margin-bottom:0!important;' : '');
+        bgRule = `background-color:transparent!important;background-image:url("${url}")!important;background-position:${px}% ${py}%!important;background-size:${sz}!important;background-repeat:no-repeat!important;${attach}${edgeExtend}`;
       }
     }
     const sel = selectors.startsWith('html') ? selectors : `html[data-sc-theme='custom'] ${selectors}`;
-    return `${sel}{background-color:rgba(${rgb},${op})!important;${bgExtra}}`;
+    return `${sel}{${bgRule}}`;
   }
 
   function ensureLayoutObj() {
@@ -678,8 +881,8 @@
     if (!baseSt) return;
     if (!baseSt.textContent) {
       baseSt.textContent = [
-        '.aw-cs-bg-layer{position:fixed;inset:0;z-index:-2;background-repeat:no-repeat;background-position:center;background-size:cover;pointer-events:none;opacity:0;transition:opacity .85s ease;will-change:opacity;}',
-        '#aw-cs-dim{position:fixed;inset:0;z-index:-1;pointer-events:none;background:transparent;}',
+        '.aw-cs-bg-layer{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:-2;background-repeat:no-repeat;background-position:center;background-size:cover;pointer-events:none;opacity:0;transition:opacity .85s ease;will-change:opacity;}',
+        '#aw-cs-dim{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:-1;pointer-events:none;background:transparent;opacity:0;}',
         'html:not([data-sc-theme="custom"]) .aw-cs-bg-layer,html:not([data-sc-theme="custom"]) #aw-cs-dim,html:not([data-sc-theme="custom"]) #aw-cs-fab{display:none!important;}',
         '#aw-cs-fab{position:fixed;right:14px;bottom:58px;z-index:2147483641;height:26px;padding:0 10px;border-radius:5px;border:1px solid rgba(255,255,255,.14);background:rgba(32,32,36,.92);color:#f3f3f3;font:600 11px/24px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(10px);transition:background .15s,border-color .15s;}',
         '#aw-cs-fab:hover{background:rgba(46,46,52,.98);border-color:var(--sc-accent,#a855f7);}',
@@ -690,6 +893,9 @@
     const dynSt = ensureStyleEl('aw-custom-studio-dyn');
     if (!dynSt) return;
     if (!isCustomActive()) {
+      accentExtractSeq++;
+      currentAppliedAccent = '';
+      clearAccentOverrides();
       dynSt.textContent = '';
       window.__awCustomEmbedState = null;
       return;
@@ -698,20 +904,39 @@
     ensureFab();
     const { page } = resolvePageConfig(location.pathname);
     const g = cfg.general;
-    const accRgb = hexToRgb(g.accent);
-    const accText = lumFromHex(g.accent) > 175 ? '#06131a' : '#ffffff';
+    const seq = ++accentExtractSeq;
+    const autoPhotoOn = g.autoPhotoAccent !== false;
+    const accentPhoto = autoPhotoOn ? pickActiveAccentPhoto(page) : null;
+    const photoAccentActive = !!(autoPhotoOn && accentPhoto);
+    let effAccent = g.accent || '#a855f7';
+    if (photoAccentActive) {
+      if (photoAccentCache.has(accentPhoto.id)) {
+        const cachedAcc = photoAccentCache.get(accentPhoto.id);
+        if (cachedAcc) effAccent = cachedAcc;
+      } else {
+        try {
+          const accUrl = await dbGetUrl(accentPhoto.id);
+          if (accUrl) {
+            const extracted = await extractPhotoAccent(accentPhoto.id, accUrl);
+            if (extracted) effAccent = extracted;
+          }
+        } catch (_) {}
+        if (seq !== accentExtractSeq || !isCustomActive()) return;
+      }
+    }
     const tintRgb = hexToRgb(g.tint);
     const cardOp = Math.max(0.05, Math.min(1, Number(g.cardOpacity ?? 0.72))).toFixed(2);
 
-    const root = document.documentElement;
-    if (root) {
-      root.style.setProperty('--sc-accent', g.accent);
-      root.style.setProperty('--sc-accent-rgb', accRgb);
-      root.style.setProperty('--sc-accent-text', accText);
-    }
+    effAccent = applyAccentVars(effAccent, photoAccentActive);
 
     const glob = page.regions.global;
-    const hasGlobalPhotos = glob && glob.photos && glob.photos.length > 0;
+    const hasGlobalPhotos = !!(glob && glob.photos && glob.photos.length > 0);
+    const mainReg = page.regions.main && page.regions.main.enabled ? page.regions.main : null;
+    const sideReg = page.regions.sidebar && page.regions.sidebar.enabled ? page.regions.sidebar : null;
+    const mainHasPhoto = !!(mainReg && Array.isArray(mainReg.photos) && mainReg.photos.length > 0);
+    const sideHasPhoto = !!(sideReg && Array.isArray(sideReg.photos) && sideReg.photos.length > 0);
+    const hasAnyBg = hasGlobalPhotos || mainHasPhoto || sideHasPhoto;
+
     if (hasGlobalPhotos) {
       const idx = slideIdx.global % glob.photos.length;
       await applyGlobalPhoto(glob.photos[idx], g.blur, g.dim, forceImmediate);
@@ -719,11 +944,7 @@
       await applyGlobalPhoto(null, g.blur, g.dim, true);
     }
 
-    const mainOverride = await buildRegionCss(
-      'main',
-      page.regions.main,
-      '#content, html[data-sc-theme="custom"] .l-main, html[data-sc-theme="custom"] .homeSduiEmbed'
-    );
+    const mainOverride = await buildRegionCss('main', page.regions.main, '#content');
     const sideOverride = await buildRegionCss('sidebar', page.regions.sidebar, '.l-sidebar-right');
     const hdrOverride = await buildRegionCss('header', page.regions.header, '.header');
     const plyOverride = await buildRegionCss('player', page.regions.player, "html[data-sc-theme='custom']:not(.sc-desktop-mini) .playControls");
@@ -733,22 +954,42 @@
       '#scl-page #scl-page-tint, html[data-sc-theme="custom"] #scl-panel, html[data-sc-theme="custom"] #scl-overlay'
     );
 
+    const lay = ensureLayoutObj();
+    const effHh = typeof lay.headerHeight === 'number' ? clamp(Math.round(lay.headerHeight), 36, 80) : 46;
     const lyricsBaseCss = `html[data-sc-theme='custom']:not(.aw-lyrics-sync-bg) #scl-page{background:transparent!important;}html[data-sc-theme='custom']:not(.aw-lyrics-sync-bg) #scl-page #scl-page-bg,html[data-sc-theme='custom'] #scl-bg,html[data-sc-theme='custom'] #scl-backdrop{opacity:0!important;background:transparent!important;}`;
 
-    const transparentShell = hasGlobalPhotos
-      ? `html[data-sc-theme='custom'] body,html[data-sc-theme='custom'] #app,html[data-sc-theme='custom'] #content,html[data-sc-theme='custom'] .l-container,html[data-sc-theme='custom'] .l-content,html[data-sc-theme='custom'] .l-main,html[data-sc-theme='custom'] .l-fluid-fixed,html[data-sc-theme='custom'] .l-sidebar-right,html[data-sc-theme='custom'] .stream__list,html[data-sc-theme='custom'] .searchList__item,html[data-sc-theme='custom'] .userMain__content{background-color:transparent!important;}`
+    const fullHeightCss = `html[data-sc-theme='custom'],html[data-sc-theme='custom'] body,html[data-sc-theme='custom'] #app,html[data-sc-theme='custom'] #content,html[data-sc-theme='custom'] .l-container.l-content,html[data-sc-theme='custom'] .l-fluid-fixed{min-height:100vh!important;box-sizing:border-box!important;}html[data-sc-theme='custom'] ::-webkit-scrollbar-track{background:transparent!important;}html[data-sc-theme='custom'] ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18)!important;border:2px solid transparent!important;background-clip:padding-box!important;}html[data-sc-theme='custom'] ::-webkit-scrollbar-thumb:hover{background:var(--sc-accent)!important;background-clip:padding-box!important;}`;
+
+    const rootTransparent = hasAnyBg
+      ? `html[data-sc-theme='custom'],html[data-sc-theme='custom'] body,html[data-sc-theme='custom'] #app{background:transparent!important;background-color:transparent!important;}`
       : '';
 
-    const cardsCss = `html[data-sc-theme='custom'] .soundList__item,html[data-sc-theme='custom'] .sound__body,html[data-sc-theme='custom'] .sidebarModule,html[data-sc-theme='custom'] .whoToFollowModule,html[data-sc-theme='custom'] .mixedSelectionModule,html[data-sc-theme='custom'] .recentlyPlayedModule,html[data-sc-theme='custom'] .playableTile,html[data-sc-theme='custom'] .audibleTile,html[data-sc-theme='custom'] .tileGallery__sliderPanel,html[data-sc-theme='custom'] .trackItem,html[data-sc-theme='custom'] .compactTrackListItem,html[data-sc-theme='custom'] .modal__modal,html[data-sc-theme='custom'] .dropdownContent,html[data-sc-theme='custom'] .commentForm__wrapper,html[data-sc-theme='custom'] .listenEngagement,html[data-sc-theme='custom'] .queue,html[data-sc-theme='custom'] .queue__panel,html[data-sc-theme='custom'] .queueItemView{background-color:rgba(${tintRgb},${cardOp})!important;backdrop-filter:blur(12px)!important;-webkit-backdrop-filter:blur(12px)!important;}`;
+    const mainSeamlessCss = mainReg
+      ? `html[data-sc-theme='custom'] .l-container,html[data-sc-theme='custom'] .l-content,html[data-sc-theme='custom'] .l-main,html[data-sc-theme='custom'] .l-fluid-fixed,html[data-sc-theme='custom'] .homeSduiEmbed,html[data-sc-theme='custom'] .stream__list,html[data-sc-theme='custom'] .searchList__item,html[data-sc-theme='custom'] .userMain__content{background:transparent!important;background-color:transparent!important;}`
+      : `html[data-sc-theme='custom'] #content,html[data-sc-theme='custom'] .l-container,html[data-sc-theme='custom'] .l-content,html[data-sc-theme='custom'] .l-main,html[data-sc-theme='custom'] .l-fluid-fixed,html[data-sc-theme='custom'] .homeSduiEmbed,html[data-sc-theme='custom'] .stream__list,html[data-sc-theme='custom'] .searchList__item,html[data-sc-theme='custom'] .userMain__content{background:transparent!important;background-color:transparent!important;}`;
 
-    dynSt.textContent = lyricsBaseCss + transparentShell + cardsCss + mainOverride + sideOverride + hdrOverride + plyOverride + lyrOverride;
+    const sideSeamlessCss = !sideReg
+      ? `html[data-sc-theme='custom'] .l-sidebar-right,html[data-sc-theme='custom'] .streamSidebar{background:transparent!important;background-color:transparent!important;box-shadow:none!important;border:0!important;}`
+      : `html[data-sc-theme='custom'] .streamSidebar{background:transparent!important;background-color:transparent!important;box-shadow:none!important;border:0!important;}`;
 
-    const mainReg = page.regions.main && page.regions.main.enabled ? page.regions.main : null;
+    const regionExtendCss = (mainHasPhoto || sideHasPhoto)
+      ? `html[data-sc-theme='custom'] #content,html[data-sc-theme='custom'] .l-container.l-content,html[data-sc-theme='custom'] .l-fluid-fixed{padding-bottom:64px!important;margin-bottom:0!important;}${sideHasPhoto && lay.sidebarHeight === null ? `html[data-sc-theme='custom'] body .l-sidebar-right{bottom:0!important;padding-bottom:64px!important;margin-bottom:0!important;max-height:calc(100vh - ${effHh}px)!important;}` : ''}`
+      : '';
+
+    const cardsCss = `html[data-sc-theme='custom'] .soundList__item,html[data-sc-theme='custom'] .sound__body,html[data-sc-theme='custom'] .sidebarModule,html[data-sc-theme='custom'] .l-sidebar-right .homeCreditTracker,html[data-sc-theme='custom'] .l-sidebar-right .sidebarModule:has(iframe.webiEmbeddedModuleIframe):not(.homeCreditTracker .sidebarModule),html[data-sc-theme='custom'] .l-sidebar-right .sidebarModule:has(iframe[src*='/n/embeds/']):not(.homeCreditTracker .sidebarModule),html[data-sc-theme='custom'] .whoToFollowModule,html[data-sc-theme='custom'] .mixedSelectionModule,html[data-sc-theme='custom'] .recentlyPlayedModule,html[data-sc-theme='custom'] .playableTile,html[data-sc-theme='custom'] .audibleTile,html[data-sc-theme='custom'] .tileGallery__sliderPanel,html[data-sc-theme='custom'] .trackItem,html[data-sc-theme='custom'] .compactTrackListItem,html[data-sc-theme='custom'] .modal__modal,html[data-sc-theme='custom'] .dropdownContent,html[data-sc-theme='custom'] .commentForm__wrapper,html[data-sc-theme='custom'] .listenEngagement,html[data-sc-theme='custom'] .queue,html[data-sc-theme='custom'] .queue__panel,html[data-sc-theme='custom'] .queueItemView{background-color:rgba(${tintRgb},${cardOp})!important;backdrop-filter:blur(12px)!important;-webkit-backdrop-filter:blur(12px)!important;}`;
+
+    dynSt.textContent = lyricsBaseCss + fullHeightCss + rootTransparent + mainSeamlessCss + sideSeamlessCss + cardsCss + mainOverride + sideOverride + regionExtendCss + hdrOverride + plyOverride + lyrOverride;
+
+    if (seq !== accentExtractSeq || !isCustomActive()) return;
+
+    const baseKey = `${tintRgb}|${cardOp}|${hasGlobalPhotos ? 1 : 0}|${mainReg ? mainReg.color + ':' + mainReg.opacity : ''}`;
     window.__awCustomEmbedState = {
       tintRgb: mainReg ? hexToRgb(mainReg.color) : tintRgb,
       cardOpacity: mainReg ? Math.max(0.05, Math.min(1, Number(mainReg.opacity ?? cardOp))) : Number(cardOp),
-      bgTransparent: hasGlobalPhotos || !!mainReg,
-      key: `${tintRgb}|${cardOp}|${hasGlobalPhotos ? 1 : 0}|${mainReg ? mainReg.color + ':' + mainReg.opacity : ''}`,
+      bgTransparent: hasAnyBg,
+      accent: effAccent,
+      baseKey,
+      key: `${baseKey}|${effAccent}`,
     };
     if (window.__awFixIfr) window.__awFixIfr();
     restartSlideshow(page);
@@ -1143,10 +1384,15 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
 `;
   }
 
+  const HIDDEN_FILE_STYLE = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+
   function isStudioUi(target) {
     if (!target) return false;
     const el = target.nodeType === 1 ? target : target.parentElement;
     if (!el || typeof el.closest !== 'function') return false;
+    if (el.id === 'awcs-qb-file' || el.id === 'awcs-file' || (el.matches && el.matches('input[type="file"][data-awcs-file]'))) {
+      return true;
+    }
     return !!(
       el.closest('#aw-cs-topbar') ||
       el.closest('#aw-cs-canvas-frame') ||
@@ -2083,7 +2329,7 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
             <span class="awcs-qb-val" id="awcs-qb-op-v">72%</span>
           </span>
           <input class="awcs-qb-col" type="color" id="awcs-qb-col" value="#14141a" title="Tint color">
-          <input type="file" id="awcs-qb-file" accept="image/*" multiple style="display:none">
+          <input type="file" id="awcs-qb-file" data-awcs-file="1" accept="image/*" multiple tabindex="-1" style="${HIDDEN_FILE_STYLE}">
           <button class="awcs-qb-btn" id="awcs-qb-photo" title="Add background photo">+ Photo</button>
           <button class="awcs-qb-btn danger hidden" id="awcs-qb-hide-blk" title="Hide this specific block">Hide Block</button>
           <button class="awcs-qb-btn danger hidden" id="awcs-qb-hide" title="Hide this panel (restore in Inspector)">Hide</button>
@@ -2239,28 +2485,11 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
         applyCustomTheme(true);
       };
 
-      qbPhoto.onclick = () => qbFile.click();
-      qbFile.onchange = async () => {
-        const files = Array.from(qbFile.files || []);
-        if (!files.length) return;
-        const prevSnap = snapshotCfg();
-        const pageCfg = ensurePageEntry(selPage);
-        const regCfg = pageCfg.regions[selRegion];
-        if (selRegion !== 'global') regCfg.enabled = true;
-        for (const f of files) {
-          try {
-            const ph = await dbPutPhoto(f);
-            regCfg.photos.push(ph);
-            selPhotoId = ph.id;
-          } catch (_) {}
-        }
-        qbFile.value = '';
-        pushUndoSnapshot(prevSnap);
-        saveConfig();
-        await applyCustomTheme(true);
-        renderStudio();
-        syncQuickBar();
+      qbPhoto.onclick = () => {
+        try { qbFile.value = ''; } catch (_) {}
+        qbFile.click();
       };
+      qbFile.onchange = () => handleStudioFiles(qbFile);
 
       qbHideBlk.onclick = () => {
         if (!selBlock || !selBlock.key || !selBlock.selector) return;
@@ -2309,7 +2538,7 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
           cfg.general.tint = '#14141a';
           cfg.general.cardOpacity = 0.72;
           cfg.general.blur = 6;
-          cfg.general.dim = 35;
+          cfg.general.dim = 15;
         } else {
           const prevPhotos = pageCfg.regions[selRegion].photos || [];
           pageCfg.regions[selRegion] = defaultRegion(false);
@@ -2407,6 +2636,7 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
       if (!cfg.pages || typeof cfg.pages !== 'object') cfg.pages = { '*': defaultPage() };
       if (!cfg.pages['*']) cfg.pages['*'] = defaultPage();
       if (!cfg.general || typeof cfg.general !== 'object') cfg.general = defaultConfig().general;
+      if (typeof cfg.general.autoPhotoAccent !== 'boolean') cfg.general.autoPhotoAccent = true;
       saveConfig();
       selElement = selRegion === 'toolbar' ? null : findRegionElement(selRegion);
       selBlock = null;
@@ -3286,6 +3516,7 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
 
   function onDesignClick(e) {
     if (!isOpen || isResizing || isMoving) return;
+    if (isStudioUi(e.target)) return;
     if (suppressNextClick) {
       suppressNextClick = false;
       e.preventDefault();
@@ -3294,7 +3525,6 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
       return;
     }
     if (!pickMode) return;
-    if (isStudioUi(e.target)) return;
     const hit = resolveDesignHit(e.target, e.clientX, e.clientY);
     if (!hit) return;
     e.preventDefault();
@@ -3414,6 +3644,41 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
     }
   }
 
+  async function handleStudioFiles(fileIn) {
+    if (!fileIn) return;
+    const files = Array.from(fileIn.files || []);
+    if (!files.length) return;
+    if (selRegion === 'toolbar') {
+      try { fileIn.value = ''; } catch (_) {}
+      return;
+    }
+    const prevSnap = snapshotCfg();
+    const pageCfg = ensurePageEntry(selPage);
+    const regCfg = pageCfg.regions[selRegion];
+    if (!regCfg) {
+      try { fileIn.value = ''; } catch (_) {}
+      return;
+    }
+    const added = [];
+    for (const f of files) {
+      try {
+        const ph = await dbPutPhoto(f);
+        added.push(ph);
+      } catch (_) {}
+    }
+    try { fileIn.value = ''; } catch (_) {}
+    if (!added.length) return;
+    if (selRegion !== 'global') regCfg.enabled = true;
+    for (const ph of added) regCfg.photos.push(ph);
+    selPhotoId = added[added.length - 1].id;
+    slideIdx[selRegion] = regCfg.photos.length - 1;
+    pushUndoSnapshot(prevSnap);
+    saveConfig();
+    await applyCustomTheme(true);
+    renderStudio();
+    syncQuickBar();
+  }
+
   function buildStudioDrawer() {
     if (studioEl) return studioEl;
     ensureOverlays();
@@ -3422,6 +3687,7 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
     wrap.setAttribute('role', 'dialog');
     wrap.setAttribute('aria-label', 'Design Inspector');
     wrap.innerHTML = `
+      <input type="file" id="awcs-file" data-awcs-file="1" accept="image/*" multiple tabindex="-1" style="${HIDDEN_FILE_STYLE}">
       <div class="awcs-hdr">
         <h3>Design Inspector</h3>
         <div class="awcs-hdr-r">
@@ -3435,6 +3701,8 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
         <button class="awcs-btn pri" id="awcs-done">Done</button>
       </div>`;
 
+    const drawerFileIn = wrap.querySelector('#awcs-file');
+    drawerFileIn.onchange = () => handleStudioFiles(drawerFileIn);
     wrap.querySelector('#awcs-x').onclick = closeStudio;
     wrap.querySelector('#awcs-done').onclick = closeStudio;
     wrap.querySelector('#awcs-reset').onclick = async () => {
@@ -3485,10 +3753,20 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
     }
 
     // 1. General section
+    const autoAccOn = cfg.general.autoPhotoAccent !== false;
+    const rawShownAcc = (isCustomActive() && autoAccOn && currentAppliedAccent) ? currentAppliedAccent : cfg.general.accent;
+    const shownAcc = /^#[0-9a-f]{6}$/i.test(String(rawShownAcc || '').trim()) ? String(rawShownAcc).trim().toLowerCase() : '#a855f7';
     const secGen = document.createElement('div');
     secGen.className = 'awcs-sec';
     secGen.innerHTML = `<div class="awcs-sec-t">General Appearance</div><div class="awcs-grid">
-      <div class="awcs-row"><label>Accent</label><input type="color" id="awcs-accent" value="${cfg.general.accent}"></div>
+      <div class="awcs-row">
+        <label for="awcs-accent">Accent</label>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <label title="Automatically match accent color to the active background photo" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-size:10.5px;color:#b8b8c2;white-space:nowrap"><input type="checkbox" id="awcs-auto-accent" ${autoAccOn ? 'checked' : ''} style="margin:0;accent-color:var(--sc-accent,#a855f7);cursor:pointer">Auto from Photo</label>
+          <span class="awcs-val" id="awcs-accent-v" style="min-width:46px;font-family:ui-monospace,Consolas,monospace;font-size:10px">${shownAcc}</span>
+          <input type="color" id="awcs-accent" value="${shownAcc}">
+        </div>
+      </div>
       <div class="awcs-row"><label>Surface Tint</label><input type="color" id="awcs-tint" value="${cfg.general.tint}"></div>
       <div class="awcs-row"><label>Card Opacity</label><input type="range" id="awcs-op" min="10" max="100" value="${Math.round(cfg.general.cardOpacity * 100)}"><span class="awcs-val" id="awcs-op-v">${Math.round(cfg.general.cardOpacity * 100)}%</span></div>
       <div class="awcs-row"><label>Blur</label><input type="range" id="awcs-blur" min="0" max="24" value="${cfg.general.blur}"><span class="awcs-val" id="awcs-blur-v">${cfg.general.blur}px</span></div>
@@ -3496,7 +3774,24 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
     </div>`;
     body.appendChild(secGen);
 
-    secGen.querySelector('#awcs-accent').oninput = e => { cfg.general.accent = e.target.value; saveConfig(); applyCustomTheme(true); };
+    const accentIn = secGen.querySelector('#awcs-accent');
+    const accentVal = secGen.querySelector('#awcs-accent-v');
+    const autoAccChk = secGen.querySelector('#awcs-auto-accent');
+    accentIn.oninput = e => {
+      cfg.general.accent = e.target.value;
+      cfg.general.autoPhotoAccent = false;
+      if (autoAccChk) autoAccChk.checked = false;
+      if (accentVal) accentVal.textContent = e.target.value;
+      saveConfig();
+      applyCustomTheme(true);
+    };
+    autoAccChk.onchange = () => {
+      const prevSnap = snapshotCfg();
+      cfg.general.autoPhotoAccent = !!autoAccChk.checked;
+      pushUndoSnapshot(prevSnap);
+      saveConfig();
+      applyCustomTheme(true);
+    };
     secGen.querySelector('#awcs-tint').oninput = e => {
       cfg.general.tint = e.target.value;
       saveConfig();
@@ -4222,28 +4517,14 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
       const addRow = document.createElement('div');
       addRow.className = 'awcs-row';
       addRow.innerHTML = `<label>Photos (${regCfg.photos.length})</label>
-        <input type="file" id="awcs-file" accept="image/*" multiple style="display:none">
         <button class="awcs-btn" id="awcs-add-ph">+ Add Photos</button>`;
       secReg.appendChild(addRow);
 
-      const fileIn = addRow.querySelector('#awcs-file');
-      addRow.querySelector('#awcs-add-ph').onclick = () => fileIn.click();
-      fileIn.onchange = async () => {
-        const files = Array.from(fileIn.files || []);
-        if (!files.length) return;
-        const prevSnap = snapshotCfg();
-        for (const f of files) {
-          try {
-            const ph = await dbPutPhoto(f);
-            regCfg.photos.push(ph);
-            selPhotoId = ph.id;
-          } catch (_) {}
-        }
-        fileIn.value = '';
-        pushUndoSnapshot(prevSnap);
-        saveConfig();
-        await applyCustomTheme(true);
-        renderStudio();
+      addRow.querySelector('#awcs-add-ph').onclick = () => {
+        const fileIn = studioEl && studioEl.querySelector('#awcs-file');
+        if (!fileIn) return;
+        try { fileIn.value = ''; } catch (_) {}
+        fileIn.click();
       };
 
       const phGrid = document.createElement('div');
@@ -4306,7 +4587,7 @@ html.aw-obs-mode>body{position:fixed!important;left:var(--aw-obs-x,0px)!importan
           <div class="awcs-crop-frame" id="awcs-crop-frame"><div class="awcs-crop-cross" id="awcs-cross"></div></div>
           <div class="awcs-row">
             <label>Zoom</label>
-            <input type="range" id="awcs-zoom" min="100" max="300" value="${activePh.zoom ?? 100}">
+            <input type="range" id="awcs-zoom" min="25" max="300" value="${activePh.zoom ?? 100}">
             <span class="awcs-val" id="awcs-zoom-v">${activePh.zoom ?? 100}%</span>
           </div>
           <div class="awcs-row" style="justify-content:flex-end">

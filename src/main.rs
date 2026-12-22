@@ -409,9 +409,19 @@ const apply=()=>{{
     r.style.setProperty('--sc-text','rgb({},{},{})');
     r.style.setProperty('--sc-text-rgb','{},{},{}');
     r.style.setProperty('--sc-muted','rgb({},{},{})');
-    r.style.setProperty('--sc-accent','rgb({},{},{})');
-    r.style.setProperty('--sc-accent-rgb','{},{},{}');
-    r.style.setProperty('--sc-accent-text',{:?});
+    if(r.dataset.scTheme!=='custom'){{
+      window.__awPhotoAccentActive=false;
+      const accSt=document.getElementById('aw-custom-studio-style');
+      if(accSt)accSt.textContent='';
+      r.style.removeProperty('--sc-accent');
+      r.style.removeProperty('--sc-accent-rgb');
+      r.style.removeProperty('--sc-accent-text');
+    }}
+    if(!window.__awPhotoAccentActive){{
+      r.style.setProperty('--sc-accent','rgb({},{},{})');
+      r.style.setProperty('--sc-accent-rgb','{},{},{}');
+      r.style.setProperty('--sc-accent-text',{:?});
+    }}
     r.style.setProperty('--sc-hover','rgb({},{},{})');
     r.style.setProperty('--sc-down','rgb({},{},{})');
   }}
@@ -573,7 +583,7 @@ const apply=()=>{{
   if(window.__scDynAccent&&!window.__scDynAccentTimer){{
     let lastSrc='';
     const sample=()=>{{
-      if(!window.__scDynAccent)return;
+      if(!window.__scDynAccent||window.__awPhotoAccentActive)return;
       try{{
         const el=document.querySelector('.playbackSoundBadge__avatar .sc-artwork, .playbackSoundBadge__avatar img, .playbackSoundBadge__avatar span[style*="background-image"]');
         if(!el)return;
@@ -603,6 +613,7 @@ const apply=()=>{{
             if(cnt<1)return;
             const rr=Math.round(rs/cnt),gg=Math.round(gs/cnt),bb=Math.round(bs/cnt);
             const lum=(rr*299+gg*587+bb*114)/1000;
+            if(window.__awPhotoAccentActive)return;
             const root=document.documentElement;
             root.style.setProperty('--sc-accent','rgb('+rr+','+gg+','+bb+')');
             root.style.setProperty('--sc-accent-rgb',rr+','+gg+','+bb);
