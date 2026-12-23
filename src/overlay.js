@@ -427,13 +427,31 @@
   #scl-page-search input{flex:1;min-width:0;width:100%}
 
   #scl-lyrics-col{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0}
-  #scl-lyrics-head{display:flex;align-items:center;gap:10px;padding:6px 0 10px;flex-shrink:0;flex-wrap:wrap}
+  #scl-lyrics-head{position:relative;z-index:35;overflow:visible;display:flex;align-items:center;gap:10px;padding:6px 0 10px;flex-shrink:0;flex-wrap:wrap}
   #scl-lyrics-label{font-size:14px;font-weight:600;color:rgba(255,255,255,.76)}
   #scl-live-pill{font-size:10px;font-weight:600;letter-spacing:.05em;padding:2px 8px;border-radius:5px;background:rgba(255,255,255,.08);color:rgba(255,255,255,.9);border:1px solid rgba(255,255,255,.08);text-transform:uppercase}
-  #scl-sync-ctrl{display:inline-flex;align-items:center;gap:4px;margin-left:auto;padding:2px 6px;border-radius:5px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);font-size:11px;color:rgba(255,255,255,.86)}
+  #scl-sync-ctrl{position:relative;display:inline-flex;align-items:center;gap:4px;margin-left:auto;padding:2px 6px;border-radius:5px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);font-size:11px;color:rgba(255,255,255,.86)}
   .scl-sync-lbl{font-size:10px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;opacity:.7;padding:0 3px}
   #scl-sync-ctrl button{background:transparent;border:0;color:inherit;cursor:pointer;font-size:11px;font-weight:600;padding:2px 6px;border-radius:5px;line-height:1.2;font-variant-numeric:tabular-nums}
   #scl-sync-ctrl button:hover{background:rgba(255,255,255,.08);color:var(--lp-accent)}
+  #scl-sync-pre-btn{margin-left:2px;border-left:1px solid rgba(255,255,255,.12);border-radius:0 5px 5px 0;padding-left:7px}
+  #scl-sync-pop{display:none;position:absolute;top:calc(100% + 6px);right:0;z-index:40;min-width:228px;padding:8px;border-radius:8px;background:rgba(30,30,34,.96);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 32px rgba(0,0,0,.48);color:rgba(255,255,255,.92)}
+  #scl-sync-pop.on{display:flex;flex-direction:column;gap:6px}
+  .scl-sp-list{display:flex;flex-direction:column;gap:3px;max-height:210px;overflow-y:auto}
+  .scl-sp-empty{padding:8px 6px;text-align:center;font-size:11px;opacity:.55}
+  .scl-sp-row{display:flex;align-items:center;gap:6px;padding:5px 6px;border-radius:6px;cursor:pointer;border:1px solid transparent;transition:background .14s,border-color .14s}
+  .scl-sp-row:hover{background:rgba(255,255,255,.08)}
+  .scl-sp-row.active{background:rgba(var(--sc-accent-rgb,168,85,247),.18);border-color:rgba(var(--sc-accent-rgb,168,85,247),.45)}
+  .scl-sp-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:500}
+  .scl-sp-pill{font:600 10px Consolas,monospace;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,.08);color:rgba(255,255,255,.8);flex-shrink:0}
+  .scl-sp-row.active .scl-sp-pill{background:var(--lp-accent);color:#fff}
+  #scl-sync-ctrl .scl-sp-del{padding:1px 5px;font-size:13px;line-height:1;opacity:.55;border-radius:4px;flex-shrink:0}
+  #scl-sync-ctrl .scl-sp-del:hover{opacity:1;color:#ff6b6b;background:rgba(255,107,107,.14)}
+  .scl-sp-add{display:flex;align-items:center;gap:5px;padding-top:6px;border-top:1px solid rgba(255,255,255,.1)}
+  .scl-sp-in{flex:1;min-width:0;height:26px;padding:0 7px;border-radius:5px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.28);color:#fff;font-size:11.5px;outline:none}
+  .scl-sp-in:focus{border-color:var(--lp-accent)}
+  #scl-sync-ctrl .scl-sp-save{height:26px;padding:0 9px;border-radius:5px;background:var(--lp-accent);color:#fff;font-size:11px;font-weight:600;flex-shrink:0}
+  #scl-sync-ctrl .scl-sp-save:hover{filter:brightness(1.1);color:#fff;background:var(--lp-accent)}
   #scl-popups{display:none!important;position:absolute;top:64px;right:20px;z-index:20;flex-direction:column;gap:8px;width:min(352px,86vw);pointer-events:none}
   .scl-popup{--pop-c:var(--sc-accent-rgb,168,85,247);pointer-events:auto;position:relative;display:flex;align-items:center;gap:11px;padding:10px 12px 13px;border-radius:8px;background:#2c2c2c;border:1px solid rgba(255,255,255,.08);box-shadow:0 8px 32px rgba(0,0,0,.45);overflow:hidden;cursor:pointer;will-change:transform,opacity;animation:sclPopIn .28s ease forwards}
   .scl-popup[data-tag="NOW"]{--pop-c:var(--sc-accent-rgb,168,85,247)}
@@ -518,6 +536,15 @@
   html[data-sc-dark="0"] #scl-page #scl-live-pill,
   html[data-sc-dark="0"] #scl-page #scl-sync-ctrl{background:rgba(255,255,255,.78);color:#1a1a1d;border-color:rgba(0,0,0,.14)}
   html[data-sc-dark="0"] #scl-page #scl-sync-ctrl button:hover{background:rgba(0,0,0,.08)}
+  html[data-sc-dark="0"] #scl-page #scl-sync-pre-btn{border-left-color:rgba(0,0,0,.12)}
+  html[data-sc-dark="0"] #scl-page #scl-sync-pop{background:rgba(255,255,255,.97);border-color:rgba(0,0,0,.12);box-shadow:0 12px 32px rgba(0,0,0,.14);color:#1a1a1d}
+  html[data-sc-dark="0"] #scl-page .scl-sp-row:hover{background:rgba(0,0,0,.06)}
+  html[data-sc-dark="0"] #scl-page .scl-sp-row.active{background:rgba(var(--sc-accent-rgb,168,85,247),.14);border-color:rgba(var(--sc-accent-rgb,168,85,247),.42)}
+  html[data-sc-dark="0"] #scl-page .scl-sp-pill{background:rgba(0,0,0,.08);color:#1a1a1d}
+  html[data-sc-dark="0"] #scl-page .scl-sp-add{border-top-color:rgba(0,0,0,.1)}
+  html[data-sc-dark="0"] #scl-page .scl-sp-in{background:rgba(0,0,0,.04);border-color:rgba(0,0,0,.16);color:#1a1a1d}
+  html[data-sc-dark="0"] #scl-page #scl-sync-ctrl .scl-sp-save,
+  html[data-sc-dark="0"] #scl-page #scl-sync-ctrl .scl-sp-save:hover{background:var(--lp-accent);color:#fff}
   html[data-sc-dark="0"] #scl-page .scl-pbtn.sec:hover{background:rgba(255,255,255,.95);border-color:var(--lp-accent)}
   html[data-sc-dark="0"] #scl-page .scl-cbtn{color:#1a1a1d}
   html[data-sc-dark="0"] #scl-page .scl-cbtn:hover{background:rgba(0,0,0,.08);color:#000}
@@ -815,6 +842,14 @@
             <button id="scl-sync-dec" type="button" title="-0.1s (Shift: -1s)">−</button>
             <button id="scl-sync-val" type="button" title="Reset sync offset">0.0s</button>
             <button id="scl-sync-inc" type="button" title="+0.1s (Shift: +1s)">+</button>
+            <button id="scl-sync-pre-btn" type="button" title="Пресеты синхронизации" aria-expanded="false">Пресеты ▾</button>
+            <div id="scl-sync-pop" role="dialog" aria-label="Пресеты синхронизации">
+              <div class="scl-sp-list" id="scl-sp-list"></div>
+              <div class="scl-sp-add">
+                <input id="scl-sp-name" class="scl-sp-in" type="text" maxlength="40" placeholder="Имя пресета..." />
+                <button id="scl-sp-save" class="scl-sp-save" type="button">Сохранить</button>
+              </div>
+            </div>
           </div>
         </div>
         <div id="scl-page-body"></div>
@@ -1047,21 +1082,127 @@
     if (pageOpen) pulseIsland();
   }
 
+  const SYNC_PRESETS_KEY = 'aw_lyrics_sync_presets_v1';
+  const DEFAULT_SYNC_PRESETS = [
+    { id: 'p0', name: 'Обычный', offset: 0 },
+    { id: 'p1', name: 'Раньше +0.5s', offset: 0.5 },
+    { id: 'p2', name: 'Позже -0.5s', offset: -0.5 }
+  ];
+  function normSyncOffset(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(-30, Math.min(30, Math.round(n * 10) / 10));
+  }
+  function fmtSyncOffset(v) {
+    const n = normSyncOffset(v);
+    if (Math.abs(n) < 0.05) return '0.0s';
+    return (n > 0 ? '+' : '') + n.toFixed(1) + 's';
+  }
+  function loadSyncPresets() {
+    try {
+      const raw = localStorage.getItem(SYNC_PRESETS_KEY);
+      if (raw === null) {
+        const seeded = DEFAULT_SYNC_PRESETS.map(p => ({ id: p.id, name: p.name, offset: p.offset }));
+        localStorage.setItem(SYNC_PRESETS_KEY, JSON.stringify(seeded));
+        return seeded;
+      }
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return DEFAULT_SYNC_PRESETS.map(p => ({ id: p.id, name: p.name, offset: p.offset }));
+      return parsed
+        .filter(p => p && typeof p === 'object' && Number.isFinite(Number(p.offset)))
+        .map((p, i) => ({
+          id: typeof p.id === 'string' && p.id ? p.id : ('p_' + i + '_' + Date.now()),
+          name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 40) : ('Синк ' + fmtSyncOffset(p.offset)),
+          offset: normSyncOffset(p.offset)
+        }));
+    } catch (_e) {
+      return DEFAULT_SYNC_PRESETS.map(p => ({ id: p.id, name: p.name, offset: p.offset }));
+    }
+  }
+  function saveSyncPresets(list) {
+    try { localStorage.setItem(SYNC_PRESETS_KEY, JSON.stringify(list)); } catch (_e) {}
+  }
+
+  let syncPopOpen = false;
+  let syncPresets = loadSyncPresets();
+  function renderSyncPresets() {
+    const listEl = qp('#scl-sp-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (!syncPresets.length) {
+      const emp = document.createElement('div');
+      emp.className = 'scl-sp-empty';
+      emp.textContent = 'Нет сохранённых пресетов';
+      listEl.appendChild(emp);
+      return;
+    }
+    syncPresets.forEach(p => {
+      const row = document.createElement('div');
+      row.className = 'scl-sp-row' + (Math.abs(p.offset - syncOffset) < 0.05 ? ' active' : '');
+      const nm = document.createElement('span');
+      nm.className = 'scl-sp-name';
+      nm.textContent = p.name;
+      nm.title = p.name;
+      const pill = document.createElement('span');
+      pill.className = 'scl-sp-pill';
+      pill.textContent = fmtSyncOffset(p.offset);
+      const del = document.createElement('button');
+      del.className = 'scl-sp-del';
+      del.type = 'button';
+      del.title = 'Удалить пресет';
+      del.textContent = '×';
+      del.onclick = ev => {
+        ev.stopPropagation();
+        syncPresets = syncPresets.filter(x => x.id !== p.id);
+        saveSyncPresets(syncPresets);
+        renderSyncPresets();
+      };
+      row.onclick = () => {
+        setSyncOffset(p.offset);
+        setSyncPopOpen(false);
+      };
+      row.appendChild(nm);
+      row.appendChild(pill);
+      row.appendChild(del);
+      listEl.appendChild(row);
+    });
+  }
+  function setSyncPopOpen(on) {
+    syncPopOpen = !!on;
+    const pop = qp('#scl-sync-pop');
+    const btn = qp('#scl-sync-pre-btn');
+    if (pop) pop.classList.toggle('on', syncPopOpen);
+    if (btn) btn.setAttribute('aria-expanded', syncPopOpen ? 'true' : 'false');
+    if (syncPopOpen) {
+      syncPresets = loadSyncPresets();
+      renderSyncPresets();
+    }
+  }
+  function addCurrentSyncPreset() {
+    const inp = qp('#scl-sp-name');
+    const rawName = inp ? inp.value.trim() : '';
+    const off = normSyncOffset(syncOffset);
+    const name = (rawName || ('Синк ' + fmtSyncOffset(off))).slice(0, 40);
+    syncPresets.push({ id: 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), name, offset: off });
+    saveSyncPresets(syncPresets);
+    if (inp) inp.value = '';
+    renderSyncPresets();
+  }
+
   function renderSyncOffset() {
     const el = qp('#scl-sync-val');
     if (!el) return;
-    if (Math.abs(syncOffset) < 0.05) el.textContent = '0.0s';
-    else el.textContent = (syncOffset > 0 ? '+' : '') + syncOffset.toFixed(1) + 's';
+    el.textContent = fmtSyncOffset(syncOffset);
   }
 
   function setSyncOffset(nextVal) {
-    syncOffset = Math.max(-30, Math.min(30, Math.round(nextVal * 10) / 10));
+    syncOffset = normSyncOffset(nextVal);
     try { localStorage.setItem('aw_lyrics_offset', String(syncOffset)); } catch (_e) {}
     renderSyncOffset();
+    if (syncPopOpen) renderSyncPresets();
     update(curPos(), true);
     if (pageOpen) {
-      const lbl = Math.abs(syncOffset) < 0.05 ? '0.0s' : ((syncOffset > 0 ? '+' : '') + syncOffset.toFixed(1) + 's');
-      pushPopup({ tag: 'SYNC', title: 'Lyrics Sync Offset', sub: 'Timing offset: ' + lbl, iconKey: 'sync', icon: '⏱', duration: 2200 });
+      pushPopup({ tag: 'SYNC', title: 'Lyrics Sync Offset', sub: 'Timing offset: ' + fmtSyncOffset(syncOffset), iconKey: 'sync', icon: '⏱', duration: 2200 });
     }
   }
 
@@ -1757,6 +1898,10 @@
     renderSyncOffset();
     applyLyricsSyncBg();
     notifyLyricsState();
+    if (window.__scSmartEngine && typeof window.__scSmartEngine.syncFromNative === 'function') {
+      window.__scSmartEngine.syncFromNative();
+    }
+    syncVolumeUi();
     updatePageHero();
     updateTelemetryChips();
     renderAll();
@@ -1783,6 +1928,7 @@
   }
 
   function closePage() {
+    if (syncPopOpen) setSyncPopOpen(false);
     pageOpen = false;
     page.classList.remove('on');
     stopMathBgLoop(true);
@@ -1800,6 +1946,32 @@
   qp('#scl-sync-inc').onclick = e => setSyncOffset(syncOffset + (e && e.shiftKey ? 1.0 : 0.1));
   qp('#scl-sync-val').onclick = () => setSyncOffset(0);
   renderSyncOffset();
+  const syncPreBtn = qp('#scl-sync-pre-btn');
+  const syncPopEl = qp('#scl-sync-pop');
+  const syncSaveBtn = qp('#scl-sp-save');
+  const syncNameInp = qp('#scl-sp-name');
+  if (syncPreBtn) syncPreBtn.onclick = e => { e.stopPropagation(); setSyncPopOpen(!syncPopOpen); };
+  if (syncPopEl) syncPopEl.onclick = e => { e.stopPropagation(); };
+  if (syncSaveBtn) syncSaveBtn.onclick = () => addCurrentSyncPreset();
+  if (syncNameInp) {
+    syncNameInp.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addCurrentSyncPreset();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setSyncPopOpen(false);
+      }
+    });
+  }
+  if (typeof document !== 'undefined' && document && document.addEventListener) {
+    document.addEventListener('click', e => {
+      if (!syncPopOpen) return;
+      const ctrl = qp('#scl-sync-ctrl');
+      if (ctrl && !ctrl.contains(e.target)) setSyncPopOpen(false);
+    });
+  }
 
   qp('#scl-search-toggle').onclick = () => {
     setVibeTab(activeVibeTab === 'search' ? 'vibe' : 'search');
@@ -2003,6 +2175,7 @@
     seekTo(frac * lastDur);
   };
 
+  let isDraggingVol = false;
   function syncVolumeUi() {
     const eng = window.__scSmartEngine;
     const v = eng && eng.getVolume ? eng.getVolume() : 0.85;
@@ -2012,20 +2185,26 @@
     const vs = qp('#scl-vol-slider');
     const vp = qp('#scl-vol-pct');
     if (vb) vb.innerHTML = (muted || pct === 0) ? volMuteSvg : volSvg;
-    if (vs && document.activeElement !== vs) vs.value = String(Math.round(v * 100));
+    if (vs && !isDraggingVol) vs.value = String(Math.round(v * 100));
     if (vp) vp.textContent = pct + '%';
   }
   syncVolumeUi();
   window.addEventListener('aurawave-volume-changed', syncVolumeUi);
-  qp('#scl-vol-slider').oninput = e => {
-    const val = Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0)) / 100;
-    if (window.__scSmartEngine && window.__scSmartEngine.setVolume) {
-      window.__scSmartEngine.setVolume(val);
-    } else {
-      document.querySelectorAll('audio,video').forEach(a => { a.volume = val; a.muted = val === 0; });
-    }
-    syncVolumeUi();
-  };
+  const volSliderEl = qp('#scl-vol-slider');
+  if (volSliderEl) {
+    volSliderEl.addEventListener('pointerdown', () => { isDraggingVol = true; });
+    volSliderEl.oninput = e => {
+      const val = Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0)) / 100;
+      if (window.__scSmartEngine && window.__scSmartEngine.setVolume) {
+        window.__scSmartEngine.setVolume(val);
+      } else {
+        document.querySelectorAll('audio,video').forEach(a => { a.volume = val; a.muted = val === 0; });
+      }
+      syncVolumeUi();
+    };
+  }
+  window.addEventListener('pointerup', () => { isDraggingVol = false; });
+  window.addEventListener('pointercancel', () => { isDraggingVol = false; });
   qp('#scl-vol-btn').onclick = () => {
     if (window.__scSmartEngine && window.__scSmartEngine.toggleMute) {
       window.__scSmartEngine.toggleMute();
@@ -2144,6 +2323,11 @@
   });
 
   addEventListener('keydown', e => {
+    if (e.key === 'Escape' && syncPopOpen) {
+      e.preventDefault();
+      setSyncPopOpen(false);
+      return;
+    }
     if (e.key === 'Escape' && pageOpen) {
       e.preventDefault();
       closePage();

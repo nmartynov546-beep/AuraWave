@@ -935,18 +935,229 @@
       engineMuted = localStorage.getItem('aw_muted') === '1';
     } catch (_e) {}
 
-    function syncVolumeFromNativeDom() {
+    let isSyncingToNative = false;
+    let syncingTimer = 0;
+    let nativeSyncDebounceTimer = 0;
+    let calibTimer = 0;
+    let pendingNativeVolSync = false;
+    let lastNativeSyncTarget = null;
+    let lastEngineSetAt = 0;
+
+    function beginNativeSyncGuard() {
+      isSyncingToNative = true;
+      if (syncingTimer) clearTimeout(syncingTimer);
+      syncingTimer = setTimeout(() => {
+        isSyncingToNative = false;
+        syncingTimer = 0;
+      }, 400);
+    }
+
+    function shouldIgnoreNativeEcho(st) {
+      return (
+        Date.now() - lastEngineSetAt < 1500 &&
+        lastNativeSyncTarget !== null &&
+        st.volume !== null &&
+        Math.abs(st.volume - lastNativeSyncTarget) <= 0.035 &&
+        (st.muted === null || st.muted === !!engineMuted)
+      );
+    }
+
+    function reapplyEngineAudioVolume() {
+      if (!engineAudio) return;
+      const ev = Math.max(0, Math.min(1, engineVolume));
+      if (Math.abs(engineAudio.volume - ev) > 0.0001) engineAudio.volume = ev;
+      if (engineAudio.muted !== !!engineMuted) engineAudio.muted = !!engineMuted;
+    }
+
+    function isAdPlayingDom() {
       try {
-        const sl = document.querySelector('.volume__sliderWrapper [role="slider"]');
+        const badge = document.querySelector('.playbackSoundBadge');
+        if (!badge) return false;
+        if (badge.querySelector('.playbackSoundBadge__ad,.sc-promoted-icon,[class*="AdBadge" i]')) return true;
+        const titleEl = document.querySelector('.playbackSoundBadge__titleLink');
+        const title = (titleEl ? (titleEl.getAttribute('title') || titleEl.textContent || '') : '').trim();
+        return /^advertisement$/i.test(title) || /^sponsored$/i.test(title);
+      } catch (_e) {
+        return false;
+      }
+    }
+
+    function readNativeVolumeSlider() {
+      try {
+        const sl = document.querySelector('.volume__sliderWrapper[aria-valuenow], .volume__sliderWrapper [role="slider"][aria-valuenow]');
+        let volume = null;
         if (sl) {
           const nv = parseFloat(sl.getAttribute('aria-valuenow'));
           if (Number.isFinite(nv) && nv >= 0) {
-            engineVolume = Math.max(0, Math.min(1, nv > 1 ? nv / 100 : nv));
+            volume = Math.max(0, Math.min(1, nv > 1 ? nv / 100 : nv));
           }
         }
-        const vb = document.querySelector('.volume__button');
-        const box = vb && vb.closest('.volume');
-        if (box) engineMuted = box.classList.contains('muted');
+        const box = document.querySelector('.volume');
+        const muted = box ? (box.classList.contains('muted') || volume === 0) : (volume === 0 ? true : null);
+        return { volume, muted, hasBox: !!box, hasSlider: !!sl };
+      } catch (_e) {
+        return { volume: null, muted: null, hasBox: false, hasSlider: false };
+      }
+    }
+
+    function dispatchSliderPointerClick(target, v) {
+      const rect = target.getBoundingClientRect();
+      if (!rect || rect.height <= 0) return false;
+      const clientX = rect.left + rect.width / 2;
+      const clientY = rect.bottom - Math.max(0, Math.min(1, v)) * rect.height;
+      const base = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX,
+        clientY,
+        button: 0,
+        buttons: 1
+      };
+      try {
+        if (typeof PointerEvent === 'function') {
+          target.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, base)));
+        }
+      } catch (_e) {}
+      target.dispatchEvent(new MouseEvent('mousedown', base));
+      try {
+        if (typeof PointerEvent === 'function') {
+          target.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true }, base, { buttons: 0 })));
+        }
+      } catch (_e) {}
+      target.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, base, { buttons: 0 })));
+      return true;
+    }
+
+    function applySliderVisualOnly(box, v) {
+      const clamped = Math.max(0, Math.min(1, v));
+      const nodes = box.querySelectorAll('.volume__sliderWrapper[aria-valuenow], .volume__sliderWrapper [role="slider"]');
+      for (let i = 0; i < nodes.length; i++) {
+        const el = nodes[i];
+        const maxAttr = parseFloat(el.getAttribute('aria-valuemax'));
+        const curAttr = parseFloat(el.getAttribute('aria-valuenow'));
+        const usePct = Number.isFinite(maxAttr) ? maxAttr > 1 : (Number.isFinite(curAttr) && curAttr > 1);
+        el.setAttribute('aria-valuenow', usePct ? String(Math.round(clamped * 100)) : clamped.toFixed(2));
+      }
+      const prog = box.querySelector('.volume__sliderProgress');
+      if (prog) prog.style.height = (clamped * 100).toFixed(1) + '%';
+    }
+
+    function syncNativeVolumeDom(v, muted) {
+      const clamped = Math.max(0, Math.min(1, Number(v)));
+      if (!Number.isFinite(clamped)) return;
+      if (calibTimer) {
+        clearTimeout(calibTimer);
+        calibTimer = 0;
+      }
+      lastNativeSyncTarget = clamped;
+      lastEngineSetAt = Date.now();
+      beginNativeSyncGuard();
+      try {
+        const box = document.querySelector('.volume');
+        if (!box) return;
+        const isDomMuted = box.classList.contains('muted');
+        if (isDomMuted !== !!muted) {
+          const muteBtn = box.querySelector('.volume__button');
+          if (muteBtn) muteBtn.click();
+        }
+        if (!muted) {
+          const target = box.querySelector('.volume__sliderBackground') || box.querySelector('.volume__sliderWrapper');
+          if (target) {
+            const prevActual = readNativeVolumeSlider().volume;
+            if (!dispatchSliderPointerClick(target, clamped)) {
+              pendingNativeVolSync = true;
+              applySliderVisualOnly(box, clamped);
+            } else {
+              pendingNativeVolSync = false;
+              const runCalibrate = actual => {
+                if (actual !== null && Math.abs(actual - clamped) > 0.004) {
+                  const corrected = Math.max(0, Math.min(1, clamped + (clamped - actual)));
+                  dispatchSliderPointerClick(target, corrected);
+                }
+                reapplyEngineAudioVolume();
+              };
+              const actualNow = readNativeVolumeSlider().volume;
+              if (actualNow !== null && actualNow !== prevActual) {
+                runCalibrate(actualNow);
+              } else {
+                calibTimer = setTimeout(() => {
+                  calibTimer = 0;
+                  runCalibrate(readNativeVolumeSlider().volume);
+                }, 20);
+              }
+            }
+          }
+        }
+      } catch (_e) {}
+    }
+
+    function applyVolumeToEngineAndEvent() {
+      const v = Math.max(0, Math.min(1, engineVolume));
+      try {
+        localStorage.setItem('aw_volume', String(v));
+        localStorage.setItem('aw_muted', engineMuted ? '1' : '0');
+      } catch (_e) {}
+      if (engineAudio) {
+        engineAudio.volume = v;
+        engineAudio.muted = !!engineMuted;
+      }
+      if (window.__awSetAllVolume) window.__awSetAllVolume(v, !!engineMuted);
+      try {
+        window.dispatchEvent(new CustomEvent('aurawave-volume-changed', { detail: { volume: v, muted: !!engineMuted } }));
+      } catch (_e) {}
+    }
+
+    function syncVolumeFromNativeDom() {
+      if (isSyncingToNative || pendingNativeVolSync) return;
+      try {
+        const st = readNativeVolumeSlider();
+        if (shouldIgnoreNativeEcho(st)) return;
+        let changed = false;
+        if (st.volume !== null && Math.abs(st.volume - engineVolume) > 0.001) {
+          engineVolume = st.volume;
+          changed = true;
+        }
+        if (st.muted !== null && st.muted !== !!engineMuted) {
+          engineMuted = !!st.muted;
+          changed = true;
+        }
+        if (changed) {
+          pendingNativeVolSync = false;
+          applyVolumeToEngineAndEvent();
+        }
+      } catch (_e) {}
+    }
+
+    function ensureNativeVolumeSync() {
+      try {
+        if (typeof document === 'undefined' || !document) return;
+        const box = document.querySelector('.volume');
+        if (box && !box.__awVolObs) {
+          const mo = new MutationObserver(() => {
+            if (isSyncingToNative || pendingNativeVolSync) return;
+            syncVolumeFromNativeDom();
+          });
+          mo.observe(box, { attributes: true, attributeFilter: ['aria-valuenow', 'class'], subtree: true });
+          box.__awVolObs = mo;
+
+          const onEnter = () => {
+            if (!pendingNativeVolSync) return;
+            const tryFlush = () => {
+              if (!pendingNativeVolSync) return;
+              const target = box.querySelector('.volume__sliderBackground') || box.querySelector('.volume__sliderWrapper');
+              if (!target) return;
+              const rect = target.getBoundingClientRect();
+              if (!rect || rect.height <= 0) return;
+              pendingNativeVolSync = false;
+              syncNativeVolumeDom(engineVolume, engineMuted);
+            };
+            tryFlush();
+            setTimeout(tryFlush, 60);
+          };
+          box.addEventListener('mouseenter', onEnter);
+          box.addEventListener('pointerenter', onEnter);
+        }
       } catch (_e) {}
     }
 
@@ -976,16 +1187,39 @@
       if (!Number.isFinite(n)) return;
       engineVolume = n;
       if (n > 0 && engineMuted) engineMuted = false;
+      lastNativeSyncTarget = engineVolume;
+      lastEngineSetAt = Date.now();
       try {
         localStorage.setItem('aw_volume', String(engineVolume));
         localStorage.setItem('aw_muted', engineMuted ? '1' : '0');
       } catch (_e) {}
+      if (calibTimer) {
+        clearTimeout(calibTimer);
+        calibTimer = 0;
+      }
+      beginNativeSyncGuard();
       applyVolumeToAllAudio();
+      if (nativeSyncDebounceTimer) clearTimeout(nativeSyncDebounceTimer);
+      nativeSyncDebounceTimer = setTimeout(() => {
+        nativeSyncDebounceTimer = 0;
+        syncNativeVolumeDom(engineVolume, engineMuted);
+      }, 40);
     }
 
     function toggleMasterMute() {
       engineMuted = !engineMuted;
+      lastNativeSyncTarget = engineVolume;
+      lastEngineSetAt = Date.now();
       try { localStorage.setItem('aw_muted', engineMuted ? '1' : '0'); } catch (_e) {}
+      if (nativeSyncDebounceTimer) {
+        clearTimeout(nativeSyncDebounceTimer);
+        nativeSyncDebounceTimer = 0;
+      }
+      if (calibTimer) {
+        clearTimeout(calibTimer);
+        calibTimer = 0;
+      }
+      syncNativeVolumeDom(engineVolume, engineMuted);
       applyVolumeToAllAudio();
       return engineMuted;
     }
@@ -1899,18 +2133,7 @@
       if (volSlider && !volSlider.__awVolHooked) {
         volSlider.__awVolHooked = true;
         volSlider.addEventListener('pointerup', () => {
-          setTimeout(() => {
-            const vb = els.querySelector('.volume__sliderWrapper[aria-valuenow]');
-            if (vb) {
-              const nv = parseFloat(vb.getAttribute('aria-valuenow'));
-              if (Number.isFinite(nv)) {
-                engineVolume = Math.max(0, Math.min(1, nv > 1 ? nv / 100 : nv));
-                try { localStorage.setItem('aw_volume', String(engineVolume)); } catch (_e) {}
-                if (engineAudio) engineAudio.volume = engineVolume;
-                window.dispatchEvent(new CustomEvent('aurawave-volume-changed', { detail: { volume: engineVolume, muted: !!engineMuted } }));
-              }
-            }
-          }, 40);
+          setTimeout(() => syncVolumeFromNativeDom(), 40);
         });
       }
 
@@ -2953,6 +3176,7 @@
       setVolume: setMasterVolume,
       isMuted: () => !!engineMuted,
       toggleMute: toggleMasterMute,
+      syncFromNative: syncVolumeFromNativeDom,
       likeCurrent: waveToggleLike,
       dislikeCurrent: waveDislike,
       setFilter(key, label) {
@@ -2978,11 +3202,13 @@
       obsTimer = setTimeout(() => {
         obsTimer = 0;
         ensureShuffleUi();
+        ensureNativeVolumeSync();
         scanGeoBlockedCards();
       }, 220);
     });
     const startObservers = () => {
       ensureShuffleUi();
+      ensureNativeVolumeSync();
       scanGeoBlockedCards();
       if (document.body) obs.observe(document.body, { childList: true, subtree: true });
     };
@@ -2990,6 +3216,7 @@
     else startObservers();
     setInterval(() => {
       ensureShuffleUi();
+      ensureNativeVolumeSync();
       scanGeoBlockedCards();
     }, 1200);
   })();
