@@ -927,6 +927,7 @@
     let activeHls = null;
     let activeMseUrl = '';
     let isSwitchingTrack = false;
+    let lastTrackSwitchAt = 0;
     let engineVolume = 0.85;
     let engineMuted = false;
     try {
@@ -963,10 +964,11 @@
     }
 
     function reapplyEngineAudioVolume() {
-      if (!engineAudio) return;
+      if (!engineState.active || !engineAudio) return;
       const ev = Math.max(0, Math.min(1, engineVolume));
+      const em = !!engineMuted;
       if (Math.abs(engineAudio.volume - ev) > 0.0001) engineAudio.volume = ev;
-      if (engineAudio.muted !== !!engineMuted) engineAudio.muted = !!engineMuted;
+      if (engineAudio.muted !== em) engineAudio.muted = em;
     }
 
     function isAdPlayingDom() {
@@ -1098,18 +1100,18 @@
         localStorage.setItem('aw_volume', String(v));
         localStorage.setItem('aw_muted', engineMuted ? '1' : '0');
       } catch (_e) {}
-      if (engineAudio) {
+      if (engineState.active && engineAudio) {
         engineAudio.volume = v;
         engineAudio.muted = !!engineMuted;
       }
-      if (window.__awSetAllVolume) window.__awSetAllVolume(v, !!engineMuted);
+      if (engineState.active && window.__awSetAllVolume) window.__awSetAllVolume(v, !!engineMuted);
       try {
         window.dispatchEvent(new CustomEvent('aurawave-volume-changed', { detail: { volume: v, muted: !!engineMuted } }));
       } catch (_e) {}
     }
 
     function syncVolumeFromNativeDom() {
-      if (isSyncingToNative || pendingNativeVolSync) return;
+      if (isSyncingToNative || pendingNativeVolSync || isSwitchingTrack || (Date.now() - lastTrackSwitchAt < 1500)) return;
       try {
         const st = readNativeVolumeSlider();
         if (shouldIgnoreNativeEcho(st)) return;
@@ -1163,20 +1165,11 @@
 
     function applyVolumeToAllAudio() {
       const v = Math.max(0, Math.min(1, engineVolume));
-      if (engineAudio) {
+      if (engineState.active && engineAudio) {
         engineAudio.volume = v;
         engineAudio.muted = !!engineMuted;
       }
-      try {
-        const medias = document.querySelectorAll('audio,video');
-        for (let i = 0; i < medias.length; i++) {
-          if (medias[i]) {
-            medias[i].volume = v;
-            medias[i].muted = !!engineMuted;
-          }
-        }
-      } catch (_e) {}
-      if (window.__awSetAllVolume) window.__awSetAllVolume(v, !!engineMuted);
+      if (engineState.active && window.__awSetAllVolume) window.__awSetAllVolume(v, !!engineMuted);
       try {
         window.dispatchEvent(new CustomEvent('aurawave-volume-changed', { detail: { volume: v, muted: !!engineMuted } }));
       } catch (_e) {}
@@ -1584,13 +1577,12 @@
       if (!resolved || !resolved.url) return false;
 
       isSwitchingTrack = true;
+      lastTrackSwitchAt = Date.now();
       markInternalPause(800);
       markUserPlayIntent();
       cleanupHlsAndMse();
       try { au.pause(); au.removeAttribute('src'); au.load(); } catch (_e) {}
-      syncVolumeFromNativeDom();
-      au.volume = Math.max(0, Math.min(1, engineVolume));
-      au.muted = !!engineMuted;
+      reapplyEngineAudioVolume();
 
       engineState.active = true;
       engineState.mode = mode || 'wave';
@@ -3206,6 +3198,17 @@
         scanGeoBlockedCards();
       }, 220);
     });
+    const onMediaTrackEvent = e => {
+      const el = e && e.target;
+      if (!(el instanceof HTMLMediaElement)) return;
+      if (e.type === 'emptied' || e.type === 'loadedmetadata') lastTrackSwitchAt = Date.now();
+      if (isAdPlayingDom()) return;
+      reapplyEngineAudioVolume();
+    };
+    ['play', 'playing', 'loadedmetadata', 'emptied'].forEach(ev => {
+      document.addEventListener(ev, onMediaTrackEvent, true);
+    });
+
     const startObservers = () => {
       ensureShuffleUi();
       ensureNativeVolumeSync();
