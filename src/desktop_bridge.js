@@ -426,15 +426,24 @@
 
   function parseClockEl(el) {
     if (!el) return { sec: 0, neg: false };
-    const vis = el.querySelector('span[aria-hidden="true"], span[aria-hidden]')
-      || el.querySelector('span:not(.sc-visuallyhidden)')
-      || el;
-    const raw = (vis.textContent || el.textContent || '').trim();
+    let raw = el.textContent || '';
+    if (el.querySelector && el.querySelector('.sc-visuallyhidden')) {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('.sc-visuallyhidden').forEach(n => n.remove());
+      raw = clone.textContent || '';
+    }
+    raw = raw.trim();
     const m = raw.match(/([-\u2212]?)(\d+(?::\d{2}){1,2})/);
     if (!m) return { sec: 0, neg: false };
     const parts = m[2].split(':').map(Number);
     if (parts.some(isNaN)) return { sec: 0, neg: false };
     return { sec: parts.reduce((a, b) => a * 60 + b, 0), neg: !!m[1] };
+  }
+
+  function queryClockEl(baseSel) {
+    return document.querySelector(baseSel + ' span[aria-hidden]')
+      || document.querySelector(baseSel + ' span:not(.sc-visuallyhidden)')
+      || document.querySelector(baseSel);
   }
 
   function getTrackState() {
@@ -483,21 +492,38 @@
     }
     const pb = document.querySelector('.playControls__play') || document.querySelector('.playControl');
     const playing = !!pb && (pb.classList.contains('playing') || /pause|пауз/i.test(pb.getAttribute('aria-label') || pb.getAttribute('title') || ''));
-    const posParsed = parseClockEl(document.querySelector('.playbackTimeline__timePassed'));
-    const durParsed = parseClockEl(document.querySelector('.playbackTimeline__duration'));
-    let positionSec = posParsed.sec;
-    let durationSec = durParsed.neg ? (positionSec + durParsed.sec) : durParsed.sec;
-    if (positionSec <= 0 || durationSec <= 1) {
+    let positionSec = NaN;
+    let durationSec = NaN;
+    const tl = document.querySelector('.playbackTimeline__progressWrapper[aria-valuenow]');
+    if (tl) {
+      const av = parseFloat(tl.getAttribute('aria-valuenow'));
+      const am = parseFloat(tl.getAttribute('aria-valuemax'));
+      if (Number.isFinite(av) && av >= 0) positionSec = av;
+      if (Number.isFinite(am) && am > 1) durationSec = am;
+    }
+    if (!Number.isFinite(positionSec)) {
+      const posParsed = parseClockEl(queryClockEl('.playbackTimeline__timePassed'));
+      if (posParsed.sec > 0 || !Number.isFinite(positionSec)) positionSec = posParsed.sec;
+    }
+    if (!Number.isFinite(durationSec)) {
+      const durParsed = parseClockEl(queryClockEl('.playbackTimeline__duration'));
+      if (durParsed.sec > 0) {
+        durationSec = durParsed.neg ? (positionSec + durParsed.sec) : durParsed.sec;
+      }
+    }
+    if (!(positionSec > 0) || !(durationSec > 1)) {
       const audios = document.querySelectorAll('audio');
       for (let i = 0; i < audios.length; i++) {
-        const a = audios[i];
-        if (!a.paused && !a.ended) {
-          if (positionSec <= 0 && Number.isFinite(a.currentTime) && a.currentTime >= 0) positionSec = a.currentTime;
-          if (durationSec <= 1 && Number.isFinite(a.duration) && a.duration > 1) durationSec = a.duration;
+        const au = audios[i];
+        if (!au.paused && !au.ended) {
+          if (!(positionSec > 0) && Number.isFinite(au.currentTime) && au.currentTime >= 0) positionSec = au.currentTime;
+          if (!(durationSec > 1) && Number.isFinite(au.duration) && au.duration > 1) durationSec = au.duration;
           break;
         }
       }
     }
+    positionSec = Number.isFinite(positionSec) && positionSec >= 0 ? positionSec : 0;
+    durationSec = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
     return {
       type: 'playerState',
       playing,
