@@ -329,7 +329,7 @@
   .scl-glass-card{background:#2c2c2c;border:1px solid rgba(255,255,255,.08);border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.45);overflow:hidden}
   #scl-card-now{display:flex;flex-direction:column}
   #scl-art-wrap{position:relative;width:100%;height:auto;aspect-ratio:1/1;border-radius:10px;background:#202020;overflow:hidden}
-  #scl-page-art{width:100%;height:100%;object-fit:cover;display:none}
+  #scl-page-art{width:100%;height:100%;object-fit:cover;display:none;image-rendering:auto}
   #scl-page-art.on{display:block}
   #scl-art-fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#242424}
   #scl-art-fallback img{width:84px;height:84px;border-radius:8px;object-fit:cover;box-shadow:0 8px 24px rgba(0,0,0,.4)}
@@ -914,11 +914,21 @@
     return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s + ':' + (cs < 10 ? '0' : '') + cs;
   }
 
-  function upscaleArt(url) {
+  const SNDCDN_SIZE_RE = /-(?:t\d+x\d+|large|small|tiny|badge|crop|mini|original)(?=\.[a-z0-9]+(?:$|\?))/i;
+
+  function artToSize(url, size) {
     if (!url) return '';
     return /sndcdn\.com/i.test(url)
-      ? url.replace(/-(?:t\d+x\d+|large|small|tiny|badge|crop|mini)(?=\.[a-z0-9]+(?:$|\?))/i, '-t500x500')
+      ? url.replace(SNDCDN_SIZE_RE, size)
       : url.replace(/-(?:t\d+x\d+|large|badge|small|tiny)(?=\.[a-z0-9]+(?:$|\?))/i, '-t500x500');
+  }
+
+  function upscaleArt(url) {
+    return artToSize(url, '-original');
+  }
+
+  function fallbackArt500(url) {
+    return artToSize(url, '-t500x500');
   }
 
   function pulseIsland() {
@@ -2533,8 +2543,11 @@
     qp('#scl-isl-title').textContent = curTrackMeta.title || 'AuraWave';
     qp('#scl-card-sub').textContent = ((curTrackMeta.artist || 'SOUNDCLOUD') + (curTrackMeta.title ? ' · ' + curTrackMeta.title : '')).toUpperCase();
 
-    const artUrl = curTrackMeta.artHd || upscaleArt(curTrackMeta.art) || curTrackMeta.art || '';
-    const bgArtUrl = upscaleArt(artUrl) || artUrl;
+    const rawArt = curTrackMeta.art || '';
+    const artOrig = upscaleArt(rawArt) || rawArt;
+    const art500 = fallbackArt500(rawArt) || rawArt;
+    const artUrl = curTrackMeta.artHd || artOrig;
+    const bgArtUrl = artOrig || rawArt;
     const artEl = qp('#scl-page-art');
     const islArt = qp('#scl-isl-art');
     const bgEl = qp('#scl-page-bg');
@@ -2542,22 +2555,40 @@
 
     if (artUrl) {
       artEl.onerror = () => {
-        if (curTrackMeta.art && artEl.src !== curTrackMeta.art) {
-          artEl.src = curTrackMeta.art;
-          bgEl.style.backgroundImage = 'url("' + curTrackMeta.art + '")';
+        const stage = artEl.dataset.artStage || 'orig';
+        if (stage === 'orig' && art500 && art500 !== artEl.getAttribute('src')) {
+          artEl.dataset.artStage = '500';
+          artEl.src = art500;
+          bgEl.style.backgroundImage = 'url("' + art500 + '")';
+          if (islArt) islArt.src = art500;
+        } else if (stage !== 'raw' && rawArt && rawArt !== artEl.getAttribute('src') && rawArt !== artEl.dataset.artOrig) {
+          artEl.dataset.artStage = 'raw';
+          artEl.src = rawArt;
+          bgEl.style.backgroundImage = 'url("' + rawArt + '")';
+          if (islArt) islArt.src = rawArt;
+        } else {
+          artEl.dataset.artStage = 'done';
         }
       };
-      if (artEl.src !== artUrl) artEl.src = artUrl;
+      if (artEl.dataset.artOrig !== artUrl) {
+        artEl.dataset.artOrig = artUrl;
+        artEl.dataset.artStage = 'orig';
+        artEl.src = artUrl;
+        bgEl.style.backgroundImage = 'url("' + bgArtUrl + '")';
+        if (islArt) islArt.src = rawArt || artUrl;
+      }
       artEl.classList.add('on');
-      if (islArt.src !== (curTrackMeta.art || artUrl)) islArt.src = curTrackMeta.art || artUrl;
-      islArt.classList.add('on');
-      bgEl.style.backgroundImage = 'url("' + bgArtUrl + '")';
+      if (islArt) islArt.classList.add('on');
       if (fb) fb.style.display = 'none';
     } else {
       artEl.removeAttribute('src');
+      delete artEl.dataset.artOrig;
+      delete artEl.dataset.artStage;
       artEl.classList.remove('on');
-      islArt.removeAttribute('src');
-      islArt.classList.remove('on');
+      if (islArt) {
+        islArt.removeAttribute('src');
+        islArt.classList.remove('on');
+      }
       bgEl.style.backgroundImage = 'none';
       if (fb) fb.style.display = 'flex';
     }

@@ -11,6 +11,8 @@ pub struct PresenceTrack {
     pub artist: String,
     pub artwork_url: String,
     pub playing: bool,
+    pub position_sec: f64,
+    pub duration_sec: f64,
 }
 
 enum RpcCommand {
@@ -95,7 +97,33 @@ fn write_frame(file: &mut std::fs::File, op: u32, json_payload: &str) -> std::io
     file.flush()
 }
 
+fn now_unix_sec() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn compute_timestamps(t: &PresenceTrack, now_sec: u64) -> Option<(u64, Option<u64>)> {
+    if !t.playing || now_sec == 0 {
+        return None;
+    }
+    let pos = t.position_sec.max(0.0).round() as u64;
+    let dur = t.duration_sec.max(0.0).round() as u64;
+    let start = now_sec.saturating_sub(pos);
+    let end = if dur > 1 && pos <= dur + 2 {
+        Some(start + dur)
+    } else {
+        None
+    };
+    Some((start, end))
+}
+
 fn build_activity_payload(track: Option<&PresenceTrack>, nonce: u64) -> String {
+    build_activity_payload_at(track, nonce, now_unix_sec())
+}
+
+fn build_activity_payload_at(track: Option<&PresenceTrack>, nonce: u64, now_sec: u64) -> String {
     let pid = std::process::id();
     let activity = match track {
         Some(t) if !t.title.trim().is_empty() => {
@@ -117,10 +145,6 @@ fn build_activity_payload(track: Option<&PresenceTrack>, nonce: u64) -> String {
             } else {
                 "soundcloud".to_string()
             };
-            let now_sec = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
             let mut act = serde_json::json!({
                 "type": 2,
                 "details": details,
@@ -135,8 +159,11 @@ fn build_activity_payload(track: Option<&PresenceTrack>, nonce: u64) -> String {
                     "small_text": if t.playing { "Playing on AuraWave" } else { "Paused" }
                 }
             });
-            if t.playing && now_sec > 0 {
-                act["timestamps"] = serde_json::json!({ "start": now_sec });
+            if let Some((start, end)) = compute_timestamps(t, now_sec) {
+                act["timestamps"] = match end {
+                    Some(e) => serde_json::json!({ "start": start, "end": e }),
+                    None => serde_json::json!({ "start": start }),
+                };
             }
             serde_json::Value::Object(act.as_object().cloned().unwrap_or_default())
         }
@@ -162,9 +189,43 @@ fn clamp_rpc_text(s: &str, max_chars: usize) -> String {
     out
 }
 
+fn track_dirty(
+    prev: Option<&PresenceTrack>,
+    prev_ts: Option<(u64, Option<u64>)>,
+    next: &PresenceTrack,
+    now_sec: u64,
+) -> bool {
+    let meta_changed = match prev {
+        Some(p) => {
+            p.title != next.title
+                || p.artist != next.artist
+                || p.playing != next.playing
+                || p.artwork_url != next.artwork_url
+        }
+        None => true,
+    };
+    if meta_changed {
+        return true;
+    }
+    let next_ts = compute_timestamps(next, now_sec);
+    match (prev_ts, next_ts) {
+        (Some((ps, pe)), Some((ns, ne))) => {
+            ps.abs_diff(ns) > 2
+                || match (pe, ne) {
+                    (Some(p_end), Some(n_end)) => p_end.abs_diff(n_end) > 2,
+                    (None, None) => false,
+                    _ => true,
+                }
+        }
+        (None, None) => false,
+        _ => true,
+    }
+}
+
 fn rpc_worker(rx: Receiver<RpcCommand>, mut enabled: bool) {
     let mut pipe: Option<std::fs::File> = None;
     let mut last_track: Option<PresenceTrack> = None;
+    let mut last_ts: Option<(u64, Option<u64>)> = None;
     let mut dirty = false;
     let mut nonce: u64 = 1;
 
@@ -190,22 +251,14 @@ fn rpc_worker(rx: Receiver<RpcCommand>, mut enabled: bool) {
                         }
                     }
                     pipe = None;
+                    last_ts = None;
                 }
             }
             Ok(RpcCommand::Update(track)) => {
-                let changed = match &last_track {
-                    Some(prev) => {
-                        prev.title != track.title
-                            || prev.artist != track.artist
-                            || prev.playing != track.playing
-                            || prev.artwork_url != track.artwork_url
-                    }
-                    None => true,
-                };
-                last_track = Some(track);
-                if changed {
+                if track_dirty(last_track.as_ref(), last_ts, &track, now_unix_sec()) {
                     dirty = true;
                 }
+                last_track = Some(track);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -227,8 +280,10 @@ fn rpc_worker(rx: Receiver<RpcCommand>, mut enabled: bool) {
                     dirty = true;
                 }
                 RpcCommand::Update(track) => {
+                    if track_dirty(last_track.as_ref(), last_ts, &track, now_unix_sec()) {
+                        dirty = true;
+                    }
                     last_track = Some(track);
-                    dirty = true;
                 }
             }
         }
@@ -247,11 +302,14 @@ fn rpc_worker(rx: Receiver<RpcCommand>, mut enabled: bool) {
         if dirty {
             if let Some(ref mut p) = pipe {
                 nonce += 1;
-                let payload = build_activity_payload(last_track.as_ref(), nonce);
+                let now_sec = now_unix_sec();
+                let sent_ts = last_track.as_ref().and_then(|t| compute_timestamps(t, now_sec));
+                let payload = build_activity_payload_at(last_track.as_ref(), nonce, now_sec);
                 if write_frame(p, 1, &payload).is_ok() {
                     match read_frame(p) {
                         Ok((op, body)) if op == 1 && !body.contains("\"evt\":\"ERROR\"") => {
                             dirty = false;
+                            last_ts = sent_ts;
                         }
                         _ => {
                             pipe = None;
@@ -268,6 +326,41 @@ fn rpc_worker(rx: Receiver<RpcCommand>, mut enabled: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_build_activity_payload_timestamps() {
+        let now = 1_700_000_200u64;
+        let playing = PresenceTrack {
+            title: "Track One".to_string(),
+            artist: "Artist One".to_string(),
+            artwork_url: "https://i1.sndcdn.com/artworks-0001-t500x500.jpg".to_string(),
+            playing: true,
+            position_sec: 45.2,
+            duration_sec: 180.4,
+        };
+        let v: serde_json::Value =
+            serde_json::from_str(&build_activity_payload_at(Some(&playing), 1, now)).unwrap();
+        let ts = &v["args"]["activity"]["timestamps"];
+        assert_eq!(ts["start"], serde_json::json!(now - 45));
+        assert_eq!(ts["end"], serde_json::json!(now - 45 + 180));
+
+        let no_dur = PresenceTrack {
+            duration_sec: 0.0,
+            ..playing.clone()
+        };
+        let v_no_dur: serde_json::Value =
+            serde_json::from_str(&build_activity_payload_at(Some(&no_dur), 2, now)).unwrap();
+        assert_eq!(v_no_dur["args"]["activity"]["timestamps"]["start"], serde_json::json!(now - 45));
+        assert!(v_no_dur["args"]["activity"]["timestamps"].get("end").is_none());
+
+        let paused = PresenceTrack {
+            playing: false,
+            ..playing
+        };
+        let v_paused: serde_json::Value =
+            serde_json::from_str(&build_activity_payload_at(Some(&paused), 3, now)).unwrap();
+        assert!(v_paused["args"]["activity"].get("timestamps").is_none());
+    }
 
     #[test]
     fn test_discord_rpc_connect_and_set_activity_live() {
@@ -287,6 +380,8 @@ mod tests {
             artist: "Test Artist".to_string(),
             artwork_url: "https://i1.sndcdn.com/artworks-0001-t500x500.jpg".to_string(),
             playing: true,
+            position_sec: 12.0,
+            duration_sec: 180.0,
         };
         let payload = build_activity_payload(Some(&track), 99);
         write_frame(&mut pipe, 1, &payload).expect("write SET_ACTIVITY");

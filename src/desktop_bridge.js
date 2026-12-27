@@ -424,9 +424,29 @@
     (document.head || document.documentElement).appendChild(st);
   }
 
+  function parseClockEl(el) {
+    if (!el) return { sec: 0, neg: false };
+    const vis = el.querySelector('span[aria-hidden="true"], span[aria-hidden]')
+      || el.querySelector('span:not(.sc-visuallyhidden)')
+      || el;
+    const raw = (vis.textContent || el.textContent || '').trim();
+    const m = raw.match(/([-\u2212]?)(\d+(?::\d{2}){1,2})/);
+    if (!m) return { sec: 0, neg: false };
+    const parts = m[2].split(':').map(Number);
+    if (parts.some(isNaN)) return { sec: 0, neg: false };
+    return { sec: parts.reduce((a, b) => a * 60 + b, 0), neg: !!m[1] };
+  }
+
   function getTrackState() {
     const es = window.__scEngineState;
     if (es && es.active) {
+      const au = document.getElementById('aw-engine-audio');
+      const positionSec = (au && Number.isFinite(au.currentTime) && au.currentTime >= 0)
+        ? au.currentTime
+        : Math.max(0, Number(es.pos) || 0);
+      const durationSec = (au && Number.isFinite(au.duration) && au.duration > 1)
+        ? au.duration
+        : Math.max(0, Number(es.dur) || 0);
       return {
         type: 'playerState',
         playing: !!es.playing,
@@ -434,7 +454,9 @@
         artist: es.artist || '',
         artworkUrl: es.art || '',
         trackUrl: es.trackUrl || location.href,
-        pageUrl: location.href
+        pageUrl: location.href,
+        positionSec,
+        durationSec
       };
     }
     const t = document.querySelector('.playbackSoundBadge__titleLink');
@@ -461,6 +483,21 @@
     }
     const pb = document.querySelector('.playControls__play') || document.querySelector('.playControl');
     const playing = !!pb && (pb.classList.contains('playing') || /pause|пауз/i.test(pb.getAttribute('aria-label') || pb.getAttribute('title') || ''));
+    const posParsed = parseClockEl(document.querySelector('.playbackTimeline__timePassed'));
+    const durParsed = parseClockEl(document.querySelector('.playbackTimeline__duration'));
+    let positionSec = posParsed.sec;
+    let durationSec = durParsed.neg ? (positionSec + durParsed.sec) : durParsed.sec;
+    if (positionSec <= 0 || durationSec <= 1) {
+      const audios = document.querySelectorAll('audio');
+      for (let i = 0; i < audios.length; i++) {
+        const a = audios[i];
+        if (!a.paused && !a.ended) {
+          if (positionSec <= 0 && Number.isFinite(a.currentTime) && a.currentTime >= 0) positionSec = a.currentTime;
+          if (durationSec <= 1 && Number.isFinite(a.duration) && a.duration > 1) durationSec = a.duration;
+          break;
+        }
+      }
+    }
     return {
       type: 'playerState',
       playing,
@@ -468,11 +505,16 @@
       artist,
       artworkUrl,
       trackUrl: trackUrl || location.href,
-      pageUrl: location.href
+      pageUrl: location.href,
+      positionSec,
+      durationSec
     };
   }
 
   let lastSig = '';
+  let lastPushPos = 0;
+  let lastPushAt = 0;
+  let lastPushDurValid = false;
   function pushState(force) {
     if (!(window.__scEngineState && window.__scEngineState.active)) {
       const oldOv = document.getElementById('aw-native-art-ov');
@@ -480,8 +522,18 @@
     }
     const st = getTrackState();
     const sig = [st.playing, st.title, st.artist, st.artworkUrl, st.trackUrl, st.pageUrl].join('|');
-    if (force || sig !== lastSig) {
+    const now = Date.now();
+    const durValid = st.durationSec > 1;
+    const durJustBecameValid = durValid && !lastPushDurValid;
+    const expectedPos = (st.playing && sig === lastSig && lastPushAt > 0)
+      ? lastPushPos + (now - lastPushAt) / 1000
+      : lastPushPos;
+    const posJumped = sig === lastSig && st.playing && Math.abs(st.positionSec - expectedPos) > 2.5;
+    if (force || sig !== lastSig || durJustBecameValid || posJumped) {
       lastSig = sig;
+      lastPushPos = st.positionSec;
+      lastPushAt = now;
+      lastPushDurValid = durValid;
       window.ipc && window.ipc.postMessage(JSON.stringify(st));
     }
   }

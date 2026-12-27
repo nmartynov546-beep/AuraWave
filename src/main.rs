@@ -64,6 +64,8 @@ pub enum UserEvent {
         artwork_url: String,
         track_url: String,
         page_url: String,
+        position_sec: f64,
+        duration_sec: f64,
     },
     LyricsState {
         open: bool,
@@ -1267,6 +1269,10 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
             track_url: String,
             #[serde(default, rename = "pageUrl")]
             page_url: String,
+            #[serde(default, rename = "positionSec")]
+            position_sec: Option<f64>,
+            #[serde(default, rename = "durationSec")]
+            duration_sec: Option<f64>,
         },
         #[serde(rename = "lyricsState")]
         LyricsState {
@@ -1315,6 +1321,8 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
                 artwork_url,
                 track_url,
                 page_url,
+                position_sec,
+                duration_sec,
             } => Some(UserEvent::PlayerState {
                 playing,
                 title,
@@ -1322,6 +1330,8 @@ fn parse_content_ipc(body: &str) -> Option<UserEvent> {
                 artwork_url,
                 track_url,
                 page_url,
+                position_sec: position_sec.filter(|v| v.is_finite()).unwrap_or(0.0),
+                duration_sec: duration_sec.filter(|v| v.is_finite()).unwrap_or(0.0),
             }),
             Msg::LyricsState { open, page_open } => Some(UserEvent::LyricsState { open, page_open }),
             Msg::Shortcut { name } => Some(UserEvent::Shortcut(name)),
@@ -1725,6 +1735,8 @@ fn main() {
                     artwork_url,
                     track_url,
                     page_url,
+                    position_sec,
+                    duration_sec,
                 } => {
                     st.playing = playing;
                     let label = if !title.is_empty() && !artist.is_empty() {
@@ -1746,6 +1758,8 @@ fn main() {
                         artist,
                         artwork_url,
                         playing,
+                        position_sec,
+                        duration_sec,
                     });
                     if let Some(tray) = &tray_state {
                         let _ = tray.tray.set_tooltip(Some(format!("AuraWave - {}", st.track_label)));
@@ -2318,14 +2332,31 @@ mod tests {
                 artwork_url: _,
                 track_url,
                 page_url,
+                position_sec,
+                duration_sec,
             }) => {
                 assert!(playing);
                 assert_eq!(title, "My Song");
                 assert_eq!(artist, "My Artist");
                 assert_eq!(track_url, "https://soundcloud.com/artist/song");
                 assert_eq!(page_url, "https://soundcloud.com/discover");
+                assert_eq!(position_sec, 0.0);
+                assert_eq!(duration_sec, 0.0);
             }
             _ => panic!("Expected PlayerState"),
+        }
+
+        let pos_msg = r#"{"type":"playerState","playing":true,"title":"S","positionSec":42.5,"durationSec":180.0}"#;
+        match parse_content_ipc(pos_msg) {
+            Some(UserEvent::PlayerState {
+                position_sec,
+                duration_sec,
+                ..
+            }) => {
+                assert_eq!(position_sec, 42.5);
+                assert_eq!(duration_sec, 180.0);
+            }
+            _ => panic!("Expected PlayerState with positions"),
         }
 
         let l_msg = r#"{"type":"lyricsState","open":true}"#;
